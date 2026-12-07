@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -229,6 +229,8 @@ function route() {
   $('#pageTitle').textContent = TABS[name] || '';
   window.scrollTo(0, 0);
   view.innerHTML = '';
+  swipe = null;
+  requestAnimationFrame(slideIn);
 
   switch (name) {
     case 'vu': return renderList('seen');
@@ -239,6 +241,7 @@ function route() {
     case 'personne': return renderPerson(Number(args[0]));
     case 'reglages': return renderSettings();
     case 'import': return renderImport(params);
+    case 'ce-soir': return renderTonight();
     default: location.hash = '#/vu';
   }
 }
@@ -305,6 +308,7 @@ function renderList(status) {
         </div>
       </div>
     </div>
+    ${status === 'towatch' ? '<a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a>' : ''}
     <div class="lib" id="lib">
       <div class="aside-backdrop" id="asideBd"></div>
       <aside class="aside" id="aside">
@@ -380,6 +384,7 @@ function renderList(status) {
       return p.dir === 'asc' ? r : -r;
     });
 
+    setNav(list);
     const activeFilters = [p.genre, p.decade, p.rating, p.flag].filter(Boolean).length;
     $('#filtDot').hidden = !activeFilters;
 
@@ -413,6 +418,7 @@ function renderList(status) {
     else wrap.innerHTML = `<div class="grid">${list.map(cardHTML).join('')}</div>`;
   };
   updateGrid = paint;
+  swipeTabs(['all', 'movie', 'tv'], () => p.type || 'all', (v) => { p.type = v; paint(); });
 
   q.addEventListener('input', debounce(() => { p.q = q.value; qClear.hidden = !q.value; paint(); }, 120));
   qClear.addEventListener('click', () => { q.value = ''; p.q = ''; qClear.hidden = true; paint(); q.focus(); });
@@ -518,7 +524,7 @@ function genresOf(it, gmap) {
 }
 
 // items : titres de la base ou de TMDB ; cardFn : fonction qui fabrique une carte
-function themeRowsHTML(items, cardFn, gmap = {}) {
+function themeRowsHTML(items, cardFn, gmap = {}, { tools = true } = {}) {
   const groups = THEMES.map((t) => ({ ...t, items: [] }));
   const other = [];
   for (const it of items) {
@@ -528,11 +534,11 @@ function themeRowsHTML(items, cardFn, gmap = {}) {
     if (!found) other.push(it);
   }
   const rows = groups.filter((g) => g.items.length);
-  if (other.length) rows.push({ label: '🎬 Autres', items: other });
+  if (other.length) rows.push({ id: 'other', label: '🎬 Autres', items: other });
   if (!rows.length) return '';
-  return rows.map((g) => `<section class="theme">
-      <h3 class="sect theme-h">${g.label} <span>${g.items.length}</span></h3>
-      <div class="hscroll">${g.items.map(cardFn).join('')}</div></section>`).join('');
+  return (tools ? themeToolsHTML() : '') + rows.map((g) => `<details class="theme" data-theme="${g.id}" ${themeClosed.has(g.id) ? '' : 'open'}>
+      <summary class="sect theme-h">${g.label} <span>${g.items.length}</span></summary>
+      <div class="hscroll">${g.items.map(cardFn).join('')}</div></details>`).join('');
 }
 
 // Les mots-clés (utiles pour « Super-héros ») ne sont connus que pour les titres
@@ -621,6 +627,177 @@ async function loadMoreInfo(it, box) {
     ${w?.plot ? `<details class="spoiler"><summary>⚠️ Voir l’histoire en détail (spoilers)</summary><p class="wiki">${esc(w.plot).replace(/\n+/g, '<br><br>')}</p></details>` : ''}
     ${w ? `<a class="btn ghost small mt" href="${esc(w.url)}" target="_blank" rel="noopener">Lire l’article Wikipédia</a>` : '<p class="hint">Pas d’article Wikipédia trouvé.</p>'}
     ${f.homepage ? `<a class="btn ghost small mt" href="${esc(f.homepage)}" target="_blank" rel="noopener">Site officiel</a>` : ''}`;
+}
+
+
+// ======================================================================
+// Thèmes repliables (état mémorisé)
+// ======================================================================
+const themeClosed = new Set(JSON.parse(localStorage.getItem('mm-theme-closed') || '[]'));
+const saveThemeClosed = () => localStorage.setItem('mm-theme-closed', JSON.stringify([...themeClosed]));
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d.matches?.('details.theme')) return;
+  if (d.open) themeClosed.delete(d.dataset.theme); else themeClosed.add(d.dataset.theme);
+  saveThemeClosed();
+}, true);
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-themes]');
+  if (!b) return;
+  const open = b.dataset.themes === 'open';
+  $$('details.theme').forEach((d) => { d.open = open; open ? themeClosed.delete(d.dataset.theme) : themeClosed.add(d.dataset.theme); });
+  saveThemeClosed();
+});
+const themeToolsHTML = () => `<div class="theme-tools"><button class="chip" data-themes="close">⊖ Tout replier</button><button class="chip" data-themes="open">⊕ Tout déplier</button></div>`;
+
+// ======================================================================
+// Glisser le doigt (gauche / droite) hors des listes de films
+// ======================================================================
+let swipe = null; // { left, right } pour l'écran courant
+const NO_SWIPE = '.card,.tonight,.hscroll,.flow,.rowitem,.ag,.stars,input,textarea,select,.cast,.eps,.provs,.trailer,.aside,.chips,.sheet,.person,.prov,.dismiss';
+(() => {
+  let sx = 0, sy = 0, st = 0, ok = false;
+  view.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    ok = !!swipe && e.touches.length === 1 && !e.target.closest(NO_SWIPE) && t.clientX > 20 && t.clientX < innerWidth - 20;
+    sx = t.clientX; sy = t.clientY; st = Date.now();
+  }, { passive: true });
+  view.addEventListener('touchend', (e) => {
+    if (!ok) return;
+    ok = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) > 70 && Math.abs(dy) < Math.abs(dx) * 0.55 && Date.now() - st < 800) {
+      const fn = dx < 0 ? swipe.left : swipe.right;
+      if (fn) { slideDir = dx < 0 ? 1 : -1; fn(); }
+    }
+  }, { passive: true });
+})();
+let slideDir = 0;
+function slideIn() {
+  if (!slideDir || !view.animate) return;
+  view.animate([{ transform: `translateX(${slideDir * 40}px)`, opacity: 0.2 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: 'ease-out' });
+  slideDir = 0;
+}
+// Fait défiler un groupe d'onglets : values = ['all','movie','tv'], get/set = valeur courante
+function swipeTabs(values, get, set) {
+  swipe = {
+    left: () => { const k = values.indexOf(get()); if (k < values.length - 1) { set(values[k + 1]); slideIn(); } else slideDir = 0; },
+    right: () => { const k = values.indexOf(get()); if (k > 0) { set(values[k - 1]); slideIn(); } else slideDir = 0; },
+  };
+}
+
+// Liste dans laquelle on navigue d'une fiche à l'autre
+let navList = JSON.parse(sessionStorage.getItem('mm-nav') || '[]');
+function setNav(list) {
+  navList = list.map((i) => `${i.type}/${i.tmdbId}`);
+  sessionStorage.setItem('mm-nav', JSON.stringify(navList));
+}
+function detailSwipe(it) {
+  const k = navList.indexOf(`${it.type}/${it.tmdbId}`);
+  if (k < 0 || navList.length < 2) { swipe = null; return; }
+  const go = (j) => { if (j >= 0 && j < navList.length) location.replace(`#/fiche/${navList[j]}`); else slideDir = 0; };
+  swipe = { left: () => go(k + 1), right: () => go(k - 1) };
+  const meta = $('.detail .hero .meta');
+  if (meta) meta.insertAdjacentHTML('afterend', `<div class="navpos">${k > 0 ? '‹ ' : ''}${k + 1} / ${navList.length}${k < navList.length - 1 ? ' ›' : ''} · glissez pour changer</div>`);
+}
+
+// ======================================================================
+// Mes plateformes + « Ce soir »
+// ======================================================================
+const PLATFORMS = [
+  ['netflix', 'Netflix', /netflix/i], ['canal', 'Canal+', /canal\s?(\+|plus)/i], ['disney', 'Disney+', /disney/i],
+  ['prime', 'Prime Video', /prime video/i], ['apple', 'Apple TV+', /apple tv\s?(\+|plus)/i], ['max', 'HBO Max', /^(hbo )?max\b/i],
+  ['paramount', 'Paramount+', /paramount/i], ['francetv', 'france.tv', /france\s?tv/i], ['arte', 'Arte', /^arte/i],
+  ['tf1', 'TF1+', /tf1/i], ['m6', 'M6+', /m6\s?\+|6play/i], ['crunchyroll', 'Crunchyroll', /crunchyroll/i],
+];
+const myPlatforms = () => new Set(JSON.parse(localStorage.getItem('mm-platforms') || '[]'));
+
+async function providersOf(it) {
+  try {
+    const d = await tmdb(`/${it.type}/${it.tmdbId}/watch/providers`);
+    const fr = d.results?.FR || {};
+    return [...(fr.flatrate || []), ...(fr.free || []), ...(fr.ads || [])].map((p) => p.provider_name);
+  } catch { return []; }
+}
+const platformMatches = (names, mine) => PLATFORMS.filter(([id, , re]) => mine.has(id) && names.some((n) => re.test(n))).map(([, label]) => label);
+
+const DURATIONS = [['', 'Peu importe'], ['105', 'Moins de 1 h 45'], ['135', 'Moins de 2 h 15'], ['ep', 'Un épisode']];
+let tonightSeed = Math.random();
+
+async function renderTonight() {
+  $('#pageTitle').textContent = 'Ce soir';
+  const p = listPrefs('tonight');
+  const mine = myPlatforms();
+  view.innerHTML = `
+    <p class="hint" style="margin-top:0">Trois idées piochées dans votre liste « À voir ».</p>
+    <h4 class="opt-h">Temps disponible</h4>
+    <div class="opts" id="tnDur">${DURATIONS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
+    <div class="row mt" style="gap:8px;flex-wrap:wrap">
+      <button class="chip toggle ${p.kids ? 'on' : ''}" id="tnKids">👨‍👩‍👧 Avec les enfants</button>
+      <button class="chip toggle ${p.mine && mine.size ? 'on' : ''}" id="tnMine" ${mine.size ? '' : 'disabled'}>📺 Sur mes plateformes</button>
+    </div>
+    ${mine.size ? '' : '<p class="hint">Choisissez vos plateformes dans <a href="#/reglages">Réglages</a> pour filtrer.</p>'}
+    <div id="tnList" class="mt"><div class="spinner"></div></div>
+    <button class="btn block mt" id="tnMore">🎲 Trois autres idées</button>`;
+  $$('#tnDur button').forEach((b) => b.classList.toggle('on', b.dataset.v === (p.dur || '')));
+  $('#tnDur').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.dur = b.dataset.v; savePrefs(); renderTonight(); } };
+  $('#tnKids').onclick = () => { p.kids = !p.kids; savePrefs(); renderTonight(); };
+  $('#tnMine').onclick = () => { p.mine = !p.mine; savePrefs(); renderTonight(); };
+  $('#tnMore').onclick = () => { tonightSeed = Math.random(); renderTonight(); };
+
+  const kidsTheme = THEMES.find((t) => t.id === 'kids');
+  let list = db.all().filter((i) => i.status === 'towatch');
+  if (p.dur === 'ep') list = list.filter((i) => i.type === 'tv');
+  else if (p.dur) list = list.filter((i) => i.type === 'movie' && (!i.runtime || i.runtime <= Number(p.dur)));
+  if (p.kids) list = list.filter((i) => kidsTheme.test(new Set(i.genres || []), i.keywords || []));
+  // Note TMDB + un peu de hasard (stable tant qu'on ne relance pas)
+  const rnd = (i) => { const x = Math.sin((i.tmdbId + 1) * 9301 * tonightSeed) * 10000; return x - Math.floor(x); };
+  list.sort((a, b) => ((b.tmdbRating || 6) + rnd(b) * 3) - ((a.tmdbRating || 6) + rnd(a) * 3));
+
+  const picks = [];
+  for (const it of list.slice(0, 30)) {
+    if (picks.length >= 3) break;
+    const names = await providersOf(it);
+    const on = platformMatches(names, mine);
+    if (p.mine && mine.size && !on.length) continue;
+    picks.push({ it, on, names });
+  }
+  if (currentRoute !== 'ce-soir') return;
+  setNav(picks.map((x) => x.it));
+  const box = $('#tnList');
+  if (!picks.length) {
+    box.innerHTML = emptyHTML('🌙', 'Rien ne correspond', 'Essayez une autre durée, retirez un filtre, ou ajoutez des titres à votre liste « À voir ».');
+    return;
+  }
+  box.innerHTML = picks.map(({ it, on, names }) => `
+    <a class="tonight" href="#/fiche/${it.type}/${it.tmdbId}">
+      ${posterHTML(it.poster, it.title, 'w342')}
+      <div>
+        <b>${esc(it.title)}</b>
+        <span>${esc([it.year, it.type === 'tv' ? (it.episodeRuntime ? `épisodes de ${it.episodeRuntime} min` : 'Série') : runtime(it.runtime), (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '))}</span>
+        ${it.tmdbRating ? `<span class="tm">TMDB ${String(it.tmdbRating).replace('.', ',')}</span>` : ''}
+        <div class="where">${on.length ? `✅ Sur ${esc(on.join(', '))}` : names.length ? `Sur ${esc(names.slice(0, 2).join(', '))}` : 'Pas en streaming inclus'}</div>
+      </div>
+    </a>`).join('');
+}
+
+function platformsPanelHTML() {
+  const mine = myPlatforms();
+  return `<div class="panel">
+      <h3>Mes plateformes</h3>
+      <p>Cochez vos abonnements : l’écran « Ce soir » pourra ne proposer que ce que vous pouvez regarder.</p>
+      <div class="opts" id="platOpts">${PLATFORMS.map(([id, label]) => `<button data-v="${id}" class="${mine.has(id) ? 'on' : ''}">${label}</button>`).join('')}</div>
+    </div>`;
+}
+function bindPlatformsPanel() {
+  $('#platOpts').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const mine = myPlatforms();
+    mine.has(b.dataset.v) ? mine.delete(b.dataset.v) : mine.add(b.dataset.v);
+    localStorage.setItem('mm-platforms', JSON.stringify([...mine]));
+    b.classList.toggle('on', mine.has(b.dataset.v));
+  };
 }
 
 let refreshing = false;
@@ -916,6 +1093,9 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
 
     ${(it.directors || []).length ? `<div class="dsec"><h3>${isTv ? 'Création' : 'Réalisation'}</h3><div class="chips">${people(it.directors)}</div></div>` : ''}
 
+    ${(it.composers || []).length ? `<div class="dsec"><h3>Musique</h3><div class="chips">${people(it.composers)}</div><p class="hint" style="margin:6px 0 0;font-size:12px">Touchez un nom pour voir les autres films dont il a fait la musique.</p></div>` : ''}
+    ${(it.writers || []).length ? `<div class="dsec"><h3>Scénario</h3><div class="chips">${people(it.writers)}</div></div>` : ''}
+
     ${(it.cast || []).length ? `<div class="dsec"><h3>Acteurs principaux</h3><div class="cast">
       ${it.cast.map((c) => `<a class="person" href="#/personne/${c.id}">
         <div class="ph">${c.profile ? `<img src="${img(c.profile, 'w185')}" alt="" loading="lazy">` : initials(c.name)}</div>
@@ -937,6 +1117,7 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
 
   if (keepScroll) window.scrollTo(0, y);
   currentTrailer = null;
+  detailSwipe(it);
   $('#shareBtn').onclick = () => shareItem(db.get(it.id) || it);
   $('#moreSec').addEventListener('toggle', (e) => {
     if (e.target.open && !e.target.dataset.loaded) { e.target.dataset.loaded = '1'; loadMoreInfo(it, $('#moreBody')); }
@@ -1127,13 +1308,16 @@ const formatVotes = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1
 // ======================================================================
 async function renderPerson(pid) {
   // D'abord : ce qu'on a dans la base (instantané, même hors ligne)
-  const mine = db.all().filter((i) => [...(i.cast || []), ...(i.directors || [])].some((p) => p.id === pid));
-  const local = mine.flatMap((i) => [...(i.cast || []), ...(i.directors || [])]).find((p) => p.id === pid);
+  const peopleOf = (i) => [...(i.cast || []), ...(i.directors || []), ...(i.composers || []), ...(i.writers || [])];
+  const mine = db.all().filter((i) => peopleOf(i).some((p) => p.id === pid));
+  const local = mine.flatMap(peopleOf).find((p) => p.id === pid);
   $('#pageTitle').textContent = local?.name || '';
 
   const roleOf = (i) => {
     const r = [];
     if ((i.directors || []).some((p) => p.id === pid)) r.push(i.type === 'tv' ? 'Création' : 'Réalisation');
+    if ((i.composers || []).some((p) => p.id === pid)) r.push('Musique');
+    if ((i.writers || []).some((p) => p.id === pid)) r.push('Scénario');
     const c = (i.cast || []).find((p) => p.id === pid);
     if (c) r.push(c.character ? `Rôle : ${c.character}` : 'Acteur');
     return r.join(' · ');
@@ -1144,10 +1328,11 @@ async function renderPerson(pid) {
       <div><h2>${esc(p?.name || '')}</h2><p>${p?.knownFor ? esc(DEPT[p.knownFor] || p.knownFor) : ''}</p>
       <p>${mine.length} titre${mine.length > 1 ? 's' : ''} dans ma base</p></div></div>`;
 
+  mine.sort((a, b) => (b.year || '').localeCompare(a.year || ''));
   const mineHTML = mine.length
-    ? `<h3 class="sect">Dans ma base</h3><div class="grid">${mine.sort((a, b) => (b.year || '').localeCompare(a.year || '')).map((i) => cardHTML(i).replace('</a>', `<div class="why">${esc(roleOf(i))}</div></a>`)).join('')}</div>`
+    ? `<h3 class="sect">Dans ma base</h3><div class="grid">${mine.map((i) => cardHTML(i).replace('</a>', `<div class="why">${esc(roleOf(i))}</div></a>`)).join('')}</div>`
     : '';
-
+  setNav(mine);
   view.innerHTML = head(local) + mineHTML + '<div id="filmo"><div class="spinner"></div></div>';
 
   try {
@@ -1156,10 +1341,13 @@ async function renderPerson(pid) {
     $('#pageTitle').textContent = p.name;
     view.querySelector('.phead').outerHTML = head(p);
     const bio = p.bio ? `<details class="mt"><summary>Biographie</summary><p class="bio mt">${esc(p.bio)}</p></details>` : '';
-    const others = p.works.filter((w) => !db.has(db.keyOf(w.type, w.tmdbId)));
-    $('#filmo').innerHTML = bio + (others.length
-      ? `<h3 class="sect">Autres titres connus</h3><div class="grid">${others.map((w) => remoteCardHTML(w)).join('')}</div>`
-      : '');
+    const card = (w) => remoteCardHTML(w, w.role ? `<div class="why">${esc(w.role)}</div>` : '');
+    $('#filmo').innerHTML = bio + `<h3 class="sect">Filmographie par métier</h3>` + p.groups.map((g) => `
+      <details class="theme pgroup" ${g.key === 'self' ? '' : 'open'}>
+        <summary class="sect theme-h">${esc(g.label)} <span>${g.items.length}</span></summary>
+        <div class="grid">${g.items.map(card).join('')}</div>
+      </details>`).join('');
+    setNav([...mine, ...p.groups.filter((g) => g.key !== 'self').flatMap((g) => g.items)]);
   } catch (e) {
     $('#filmo').innerHTML = navigator.onLine ? `<div class="error">Filmographie indisponible : ${esc(e.message)}</div>` : '';
   }
@@ -1181,6 +1369,7 @@ async function renderUpcoming() {
   $$('#soTabs button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.tab));
   $('#soTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.tab = b.dataset.v; savePrefs(); renderUpcoming(); } };
   $('#soTheme').onclick = () => { p.themes = !p.themes; savePrefs(); renderUpcoming(); };
+  swipeTabs(['mine', 'cinema', 'stream'], () => p.tab, (v) => { p.tab = v; savePrefs(); renderUpcoming(); });
   const body = $('#soBody');
   if (p.tab === 'mine') return upcomingMine(body, p);
   body.innerHTML = '<div class="spinner"></div>';
@@ -1207,8 +1396,9 @@ async function renderUpcoming() {
     }
     if (currentRoute !== 'sorties') return;
     const card = (r) => remoteCardHTML(r, r.date ? `<div class="why">${r.date > t ? 'Sortie ' : ''}${fmtDate(r.date, { day: 'numeric', month: 'short', year: r.date.slice(0, 4) === t.slice(0, 4) ? undefined : 'numeric' })}</div>` : '');
-    body.innerHTML = sections.map(([title, list]) => list.length
-      ? `<h3 class="sect">${title}</h3>${p.themes ? themeRowsHTML(list, card, gmap) : `<div class="grid">${list.map(card).join('')}</div>`}`
+    setNav(sections.flatMap(([, list]) => list));
+    body.innerHTML = (p.themes ? themeToolsHTML() : '') + sections.map(([title, list]) => list.length
+      ? `<h3 class="sect">${title}</h3>${p.themes ? themeRowsHTML(list, card, gmap, { tools: false }) : `<div class="grid">${list.map(card).join('')}</div>`}`
       : '').join('') + '<p class="source">Disponibilités en France : JustWatch via TMDB. Touchez un titre pour voir sur quelle plateforme.</p>';
   } catch (e) {
     body.innerHTML = `<div class="error">Liste indisponible : ${esc(e.message)}</div>`;
@@ -1231,6 +1421,7 @@ async function upcomingMine(body, p) {
       body.innerHTML = emptyHTML('📅', 'Aucune série suivie', 'Ajoutez des séries (vues ou à voir) : leurs prochains épisodes et nouvelles saisons apparaîtront ici. Les onglets « Au cinéma » et « En streaming » montrent les dernières sorties.');
       return;
     }
+    setNav([...new Set([...upcoming.map((u) => u.i), ...waiting, ...ended])]);
     if (p.themes) {
       const list = [...new Set([...upcoming.map((u) => u.i), ...waiting])];
       body.innerHTML = list.length ? themeRowsHTML(list, cardHTML) : '<p class="hint">Aucune sortie annoncée pour vos titres.</p>';
@@ -1277,6 +1468,7 @@ async function renderSuggestions(force = false) {
       <div class="row" style="gap:6px"><button class="chip toggle ${p.themes ? 'on' : ''}" id="sugTheme">🎭 Par thème</button>
       <button class="btn ghost small" id="sugRefresh">Actualiser</button></div>
     </div>
+    <a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a>
     <p class="hint" id="sugHint"></p>
     <div id="sugGrid"><div class="spinner"></div></div>`;
   $$('#sugSeg button').forEach((b) => {
@@ -1284,6 +1476,7 @@ async function renderSuggestions(force = false) {
     b.onclick = () => { p.type = b.dataset.v; savePrefs(); $$('#sugSeg button').forEach((x) => x.classList.toggle('on', x === b)); paintSug(); };
   });
   $('#sugRefresh').onclick = () => { sugCache = null; renderSuggestions(true); };
+  swipeTabs(['all', 'movie', 'tv'], () => p.type || 'all', (v) => $(`#sugSeg button[data-v="${v}"]`)?.click());
   $('#sugTheme').onclick = (e) => { p.themes = !p.themes; savePrefs(); e.currentTarget.classList.toggle('on', p.themes); paintSug(); };
   let gmap = {};
   genreNames().then((m) => { gmap = m; if (p.themes) paintSug(); });
@@ -1348,6 +1541,7 @@ async function renderSuggestions(force = false) {
     const card = (r) => remoteCardHTML(r,
       r.because.length ? `<div class="why">Car vous avez aimé ${esc(r.because.slice(0, 2).join(', '))}</div>` : '')
       .replace('<div class="poster">', `<div class="poster"><button class="dismiss" data-dismiss="${db.keyOf(r.type, r.tmdbId)}" aria-label="Pas intéressé">✕</button>`);
+    setNav(list);
     grid.innerHTML = p.themes ? themeRowsHTML(list, card, gmap) : `<div class="grid">${list.map(card).join('')}</div>`;
   }
 
@@ -1385,6 +1579,8 @@ async function renderSettings() {
       <h3>Synchronisation entre appareils</h3>
       <div id="syncBox"><div class="spinner"></div></div>
     </div>
+
+    ${platformsPanelHTML()}
 
     <div class="panel">
       <h3>Ma base</h3>
@@ -1453,6 +1649,7 @@ async function renderSettings() {
     <p class="source">MyMovies · version ${APP_VERSION}</p>`;
 
   $('#updateBtn').onclick = updateApp;
+  bindPlatformsPanel();
   if ($('#installBtn')) $('#installBtn').onclick = async () => {
     if (!installPrompt) return;
     installPrompt.prompt();

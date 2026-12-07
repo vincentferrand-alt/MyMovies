@@ -72,10 +72,12 @@ export async function details(type, id) {
     cast,
     refreshedAt: Date.now(),
   };
+  out.composers = dedupe(crew.filter((c) => c.job === 'Original Music Composer' || c.job === 'Music' || c.job === 'Composer').map(pick)).slice(0, 4);
   if (type === 'movie') {
     out.runtime = d.runtime || null;
     const dirs = crew.filter((c) => c.job === 'Director');
     out.directors = dedupe(dirs.map(pick));
+    out.writers = dedupe(crew.filter((c) => c.job === 'Screenplay' || c.job === 'Writer').map(pick)).slice(0, 4);
   } else {
     out.seasons = d.number_of_seasons || null;
     out.episodes = d.number_of_episodes || null;
@@ -115,27 +117,48 @@ export async function recommendations(type, id) {
   }));
 }
 
+// Rôles d'une personne, classés par métier (réalisation, musique, scénario, interprétation…)
+const SELF = /\b(himself|herself|themselves|self|lui-même|elle-même|narrator \(voice\)|archive footage)\b/i;
+const JOBS = [
+  ['directing', 'Réalisation', (c) => c.job === 'Director'],
+  ['creator', 'Création de séries', (c) => c.job === 'Creator' || c.job === 'Series Creator'],
+  ['music', 'Musique', (c) => /^(Original Music Composer|Music|Composer|Music Director|Songs)$/.test(c.job)],
+  ['writing', 'Scénario', (c) => /^(Screenplay|Writer|Story|Novel|Author|Characters)$/.test(c.job)],
+  ['production', 'Production', (c) => /^(Producer|Executive Producer)$/.test(c.job)],
+];
 export async function person(id) {
   const [p, credits] = await Promise.all([
     tmdb(`/person/${id}`),
     tmdb(`/person/${id}/combined_credits`),
   ]);
-  const seen = new Set();
-  const works = [...(credits.cast || []), ...(credits.crew || []).filter((c) => c.job === 'Director' || c.job === 'Creator')]
-    .filter((c) => (c.media_type === 'movie' || c.media_type === 'tv') && c.poster_path)
-    .filter((c) => { const k = c.media_type + c.id; return seen.has(k) ? false : seen.add(k); })
-    .filter((c) => !(c.media_type === 'tv' && (c.genre_ids || []).some((g) => g === 10767 || g === 10763))) // talk-shows, news
-    .sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0))
-    .slice(0, 30)
-    .map((r) => ({
-      tmdbId: r.id,
-      type: r.media_type,
-      title: r.title || r.name,
-      year: (r.release_date || r.first_air_date || '').slice(0, 4),
-      poster: r.poster_path,
-      rating: r.vote_average,
-    }));
-  return { id: p.id, name: p.name, profile: p.profile_path, bio: p.biography, knownFor: p.known_for_department, works };
+  const ok = (c) => (c.media_type === 'movie' || c.media_type === 'tv') && c.poster_path
+    && !(c.media_type === 'tv' && (c.genre_ids || []).some((g) => g === 10767 || g === 10763)); // talk-shows, infos
+  const toWork = (r, role) => ({
+    tmdbId: r.id, type: r.media_type, title: r.title || r.name,
+    year: (r.release_date || r.first_air_date || '').slice(0, 4),
+    date: r.release_date || r.first_air_date || '',
+    poster: r.poster_path, rating: r.vote_average, votes: r.vote_count || 0, genreIds: r.genre_ids || [], role,
+  });
+  const groups = [];
+  const add = (key, label, list, roleOf) => {
+    const seen = new Set();
+    const items = list.filter(ok).filter((c) => { const k = c.media_type + c.id; return seen.has(k) ? false : seen.add(k); })
+      .map((c) => toWork(c, roleOf(c)));
+    if (items.length) groups.push({ key, label, items });
+  };
+  const crew = credits.crew || [];
+  for (const [key, label, test] of JOBS) {
+    const list = crew.filter(test);
+    add(key, label, list, (c) => (c.job === 'Songs' ? 'Chansons' : ''));
+  }
+  const cast = credits.cast || [];
+  add('acting', 'Rôles', cast.filter((c) => !SELF.test(c.character || '')), (c) => c.character || '');
+  add('self', 'Apparitions dans son propre rôle (documentaires, making-of…)', cast.filter((c) => SELF.test(c.character || '')), () => '');
+  // Métier principal d'abord
+  const main = { Directing: 'directing', Sound: 'music', Writing: 'writing', Acting: 'acting', Production: 'production', Creator: 'creator' }[p.known_for_department];
+  groups.sort((a, b) => (b.key === main) - (a.key === main) || (a.key === 'self') - (b.key === 'self'));
+  for (const g of groups) g.items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  return { id: p.id, name: p.name, profile: p.profile_path, bio: p.biography, knownFor: p.known_for_department, groups };
 }
 
 let omdbEnabled = null;
