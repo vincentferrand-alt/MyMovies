@@ -8,7 +8,7 @@ const TMDB = 'https://api.themoviedb.org/3';
 const ALLOWED = [
   /^\/search\/(movie|tv|multi|person)$/,
   /^\/(movie|tv)\/\d+$/,
-  /^\/(movie|tv)\/\d+\/(recommendations|similar|credits|watch\/providers)$/,
+  /^\/(movie|tv)\/\d+\/(recommendations|similar|credits|videos|watch\/providers)$/,
   /^\/tv\/\d+\/season\/\d+$/,
   /^\/person\/\d+$/,
   /^\/person\/\d+\/combined_credits$/,
@@ -18,7 +18,7 @@ const ALLOWED = [
 
 const ALLOWED_PARAMS = new Set([
   'query', 'page', 'year', 'first_air_date_year', 'include_adult',
-  'append_to_response', 'language', 'region',
+  'append_to_response', 'language', 'region', 'include_video_language',
 ]);
 
 export default async function handler(req, res) {
