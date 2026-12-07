@@ -3,8 +3,20 @@
 // Le code de synchro choisi par l'utilisateur n'est jamais envoyé : seulement
 // son empreinte SHA-256, calculée dans le navigateur.
 
-const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+// Accepte n'importe quel préfixe choisi lors de l'installation de l'intégration
+// (KV_, STORAGE_, UPSTASH_…) : on cherche une paire *_REST_API_URL / *_REST_API_TOKEN
+// ou *_REDIS_REST_URL / *_REDIS_REST_TOKEN.
+function findCreds() {
+  const env = process.env;
+  for (const k of Object.keys(env).sort()) {
+    let m = k.match(/^(.*)REST_API_URL$/);
+    if (m && env[m[1] + 'REST_API_TOKEN'] && !/read_?only/i.test(k)) return [env[k], env[m[1] + 'REST_API_TOKEN']];
+    m = k.match(/^(.*)REDIS_REST_URL$/);
+    if (m && env[m[1] + 'REDIS_REST_TOKEN']) return [env[k], env[m[1] + 'REDIS_REST_TOKEN']];
+  }
+  return [null, null];
+}
+const [URL_, TOKEN] = findCreds();
 
 async function redis(commands) {
   const r = await fetch(`${URL_}/pipeline`, {
