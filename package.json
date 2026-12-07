@@ -1,0 +1,8 @@
+{
+  "name": "mymovies",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MyMovies : mes films et séries vus et à voir (PWA).",
+  "engines": { "node": ">=18" }
+}

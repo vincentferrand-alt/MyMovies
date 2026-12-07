@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#262a35"/>
+      <stop offset="1" stop-color="#0e0f13"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="1" stop-color="#f0a524"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g transform="translate(256 256)" fill="url(#gold)">
+    <path fill-rule="evenodd" d="M-130 -170 h260 a26 26 0 0 1 26 26 v288 a26 26 0 0 1 -26 26 h-260 a26 26 0 0 1 -26 -26 v-288 a26 26 0 0 1 26 -26 z
+      M-86 -120 h172 v240 h-172 z
+      M-136 -150 h28 v30 h-28 z M-136 -96 h28 v30 h-28 z M-136 -42 h28 v30 h-28 z M-136 12 h28 v30 h-28 z M-136 66 h28 v30 h-28 z M-136 120 h28 v30 h-28 z
+      M108 -150 h28 v30 h-28 z M108 -96 h28 v30 h-28 z M108 -42 h28 v30 h-28 z M108 12 h28 v30 h-28 z M108 66 h28 v30 h-28 z M108 120 h28 v30 h-28 z"/>
+    <path d="M0 -58 L17 -20 L58 -16 L27 12 L36 52 L0 31 L-36 52 L-27 12 L-58 -16 L-17 -20 Z"/>
+  </g>
+</svg>
