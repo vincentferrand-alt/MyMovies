@@ -87,6 +87,41 @@ async function pool(list, n, fn) {
   return out;
 }
 
+const APP_VERSION = '1.2';
+
+// Reconnaissance vocale du navigateur (Safari iOS 14.5+, Chrome Android).
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function bindDictation(btn, textarea) {
+  let rec = null, active = false;
+  const label = btn.textContent;
+  const addText = (txt) => {
+    const lines = txt.split(/\s*(?:,|;|\.|\bvirgule\b|\bpoint\b|\bpuis\b)\s*/i).map((x) => x.trim()).filter(Boolean)
+      .map((x) => x.charAt(0).toUpperCase() + x.slice(1));
+    if (!lines.length) return;
+    const cur = textarea.value.replace(/\s+$/, '');
+    textarea.value = (cur ? cur + '\n' : '') + lines.join('\n');
+    textarea.scrollTop = textarea.scrollHeight;
+  };
+  const stop = () => { active = false; btn.textContent = label; btn.classList.remove('rec'); try { rec?.stop(); } catch {} };
+  const start = () => {
+    rec = new SpeechRec();
+    rec.lang = 'fr-FR';
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) addText(e.results[i][0].transcript);
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { toast('Autorisez le micro pour ce site dans les réglages'); stop(); }
+    };
+    rec.onend = () => { if (active) { try { rec.start(); } catch { stop(); } } };
+    try { rec.start(); active = true; btn.textContent = '⏹ Arrêter la dictée'; btn.classList.add('rec'); }
+    catch { toast('Dictée indisponible sur ce navigateur'); }
+  };
+  btn.addEventListener('click', () => (active ? stop() : start()));
+}
+
 // ======================================================================
 // Préférences d'affichage (gardées sur l'appareil)
 // ======================================================================
@@ -866,6 +901,17 @@ async function renderSettings() {
 
   view.innerHTML = `
     <div class="panel">
+      <h3>Application</h3>
+      <p>Version ${APP_VERSION}. Si une nouveauté vient d’être publiée, touchez ce bouton pour la récupérer.</p>
+      <button class="btn block" id="updateBtn">Mettre à jour l’appli</button>
+    </div>
+
+    <div class="panel">
+      <h3>Synchronisation entre appareils</h3>
+      <div id="syncBox"><div class="spinner"></div></div>
+    </div>
+
+    <div class="panel">
       <h3>Ma base</h3>
       <div class="stats">
         <div class="stat"><b>${seenMovies.length}</b><span>films vus</span></div>
@@ -923,8 +969,10 @@ async function renderSettings() {
       <h3>Zone sensible</h3>
       <button class="btn danger block" id="wipeBtn">Effacer toute ma base</button>
     </div>
-    <p class="source">MyMovies · version 1.1</p>`;
+    <p class="source">MyMovies · version ${APP_VERSION}</p>`;
 
+  $('#updateBtn').onclick = updateApp;
+  setupSyncPanel();
   $('#exportBtn').onclick = exportBase;
   $('#importBtn').onclick = () => $('#importFile').click();
   $('#importFile').onchange = async (e) => {
@@ -947,7 +995,7 @@ async function renderSettings() {
     b.textContent = `Actualiser toutes les fiches (${list.length})`;
   };
   $('#wipeBtn').onclick = async () => {
-    if (!confirm('Effacer définitivement tous vos films et séries de cet appareil ?\nPensez à exporter une sauvegarde avant.')) return;
+    if (!confirm('Effacer tous vos films et séries de cet appareil ?\nPensez à exporter une sauvegarde avant. Si la synchro est activée, vos titres reviendront à la prochaine synchro.')) return;
     await db.clear();
     toast('Base effacée');
     renderSettings();
@@ -958,6 +1006,21 @@ async function renderSettings() {
       ? '<span class="status-dot on"></span>Activées : les notes IMDb, Rotten Tomatoes et Metacritic s’affichent sur les fiches.'
       : '<span class="status-dot"></span>Pas encore activées. Il suffira d’ajouter une clé OMDB_API_KEY sur Vercel.';
   }).catch(() => { $('#omdbStatus').textContent = 'Statut indisponible hors ligne.'; });
+}
+
+async function updateApp() {
+  const btn = $('#updateBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner inline"></span> Mise à jour…';
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.update();
+    // Vide le cache des fichiers de l'appli (pas celui des affiches) puis recharge.
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith('mymovies-v')).map((k) => caches.delete(k)));
+  } catch {}
+  sessionStorage.setItem('mm-updated', '1');
+  location.reload();
 }
 
 async function exportBase() {
@@ -979,14 +1042,108 @@ async function exportBase() {
 }
 
 // ======================================================================
+// Synchronisation entre appareils (/api/sync, Upstash Redis)
+// ======================================================================
+const sync = {
+  key: localStorage.getItem('mm-sync-key') || '',
+  last: Number(localStorage.getItem('mm-sync-last') || 0),
+  busy: false,
+  error: '',
+};
+
+async function hashCode(code) {
+  const data = new TextEncoder().encode('mymovies:' + code.trim().toLowerCase());
+  const buf = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function syncNow({ quiet = true } = {}) {
+  if (!sync.key || sync.busy || !navigator.onLine) return false;
+  sync.busy = true;
+  const tomb = db.tombstones();
+  const ids = [...db.dirty()];
+  const changes = ids.map((id) => db.get(id) || (tomb[id] ? { id, deleted: true, updatedAt: tomb[id] } : null)).filter(Boolean);
+  try {
+    const r = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: sync.key, changes }) });
+    const d = await r.json();
+    if (!r.ok || !d.enabled) throw new Error(d.error || 'Synchro non activée sur le serveur');
+    db.clearDirty(ids);
+    const n = await db.applyRemote(d.items || []);
+    sync.last = Date.now();
+    sync.error = '';
+    localStorage.setItem('mm-sync-last', String(sync.last));
+    if (!quiet) toast(n ? `Synchronisé : ${n} changement${n > 1 ? 's' : ''} reçu${n > 1 ? 's' : ''}` : 'Synchronisé ✓');
+    return true;
+  } catch (e) {
+    sync.error = e.message;
+    if (!quiet) toast('Synchro impossible : ' + e.message);
+    return false;
+  } finally {
+    sync.busy = false;
+    if (currentRoute === 'reglages') paintSyncPanel?.();
+  }
+}
+
+const autoSync = debounce(() => { if (db.dirty().size) syncNow(); }, 2500);
+db.onChange(autoSync);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+window.addEventListener('online', () => syncNow());
+
+let paintSyncPanel = null;
+function setupSyncPanel() {
+  const box = $('#syncBox');
+  if (!box) return;
+  let serverOn = null;
+  paintSyncPanel = () => {
+    if (!$('#syncBox')) return;
+    if (serverOn === false) {
+      box.innerHTML = `<p>La synchronisation n’est pas encore activée sur Vercel. Pour l’activer (gratuit, une seule fois) :</p>
+        <ol><li>Sur vercel.com, ouvrez le projet <b>mymovies</b>, onglet <b>Storage</b>.</li>
+        <li>Choisissez <b>Upstash › Redis</b> (offre gratuite), créez la base et reliez-la au projet.</li>
+        <li>Revenez ici et touchez « Mettre à jour l’appli ».</li></ol>`;
+      return;
+    }
+    if (!sync.key) {
+      box.innerHTML = `<p>Choisissez un code secret (au moins 8 caractères) et saisissez le même sur chaque appareil : iPad, téléphone, Safari… Vos listes seront partagées automatiquement.</p>
+        <input type="password" id="syncCode" placeholder="Code de synchro" autocomplete="off" style="width:100%;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);padding:0 12px;font-size:16px">
+        <button class="btn block mt" id="syncOn">Activer la synchro</button>`;
+      $('#syncOn').onclick = async () => {
+        const code = $('#syncCode').value;
+        if (code.trim().length < 8) { toast('Le code doit faire au moins 8 caractères'); return; }
+        sync.key = await hashCode(code);
+        localStorage.setItem('mm-sync-key', sync.key);
+        db.markAllDirty();
+        const ok = await syncNow({ quiet: false });
+        if (!ok) { sync.key = ''; localStorage.removeItem('mm-sync-key'); }
+        paintSyncPanel();
+      };
+      return;
+    }
+    const when = sync.last ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }).format(sync.last) : 'jamais';
+    box.innerHTML = `<p><span class="status-dot ${sync.error ? '' : 'on'}"></span>${sync.error ? 'Erreur : ' + esc(sync.error) : 'Synchro activée'} · dernière synchro : ${when}</p>
+      <div class="actions"><button class="btn ghost" id="syncBtn">Synchroniser maintenant</button>
+      <button class="btn danger" id="syncOff">Désactiver sur cet appareil</button></div>`;
+    $('#syncBtn').onclick = (e) => { e.currentTarget.disabled = true; syncNow({ quiet: false }); };
+    $('#syncOff').onclick = () => {
+      if (!confirm('Désactiver la synchro sur cet appareil ? Vos titres restent sur l’appareil.')) return;
+      sync.key = ''; localStorage.removeItem('mm-sync-key'); paintSyncPanel();
+    };
+  };
+  paintSyncPanel();
+  fetch('/api/sync').then((r) => r.json()).then((d) => { serverOn = !!d.enabled; paintSyncPanel(); }).catch(() => {});
+}
+
+// ======================================================================
 // Démarrage
 // ======================================================================
 (async function start() {
   try { await db.load(); }
   catch (e) { view.innerHTML = '<div class="error">Stockage indisponible sur ce navigateur (navigation privée ?).</div>'; return; }
   route();
+  syncNow();
+  if (sessionStorage.getItem('mm-updated')) { sessionStorage.removeItem('mm-updated'); toast(`Appli à jour (version ${APP_VERSION})`); }
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('/sw.js').then((reg) => reg.update()).catch(() => {});
   }
 })();
 
@@ -1026,6 +1183,17 @@ async function matchLine(type, line) {
     try { res = await tmdbSearchYear(type, line.query, line.year); } catch {}
   }
   if (!res.length) res = await search(type, line.query);
+  if (!res.length) {
+    // Titre déformé (dictée) : on réessaie avec moins de mots.
+    const words = line.query.split(/\s+/).filter(Boolean);
+    const tries = [];
+    if (words.length > 2) tries.push(words.slice(1).join(' '), words.slice(0, -1).join(' '));
+    tries.push(...words.filter((w) => w.length > 4));
+    for (const t of tries) {
+      try { res = await search(type, t); } catch { res = []; }
+      if (res.length) break;
+    }
+  }
   const scored = res.slice(0, 10).map((r, rank) => {
     const sim = Math.max(similarity(line.query, r.title), similarity(line.query, r.originalTitle || ''));
     const yearBonus = line.year && r.year === line.year ? 0.15 : 0;
@@ -1059,6 +1227,8 @@ function renderImport(params) {
         <div class="seg big" id="impStatus"><button data-v="seen">✓ Vu</button><button data-v="towatch">À voir</button></div></div>
       <div class="field"><label>Titres, un par ligne</label>
         <textarea id="impText" rows="8" placeholder="Inception&#10;Le Menu 2022&#10;Donnie Darko">${esc(st.text)}</textarea>
+        ${SpeechRec ? `<button class="btn ghost block mt" id="impMic" type="button">🎤 Dicter des titres</button>
+        <p class="hint" style="margin:6px 0 0">Marquez une petite pause entre chaque titre (ou dites « virgule »). Touchez à nouveau pour arrêter.</p>` : ''}
         <p class="hint" style="margin:6px 0 0">Ajoutez l’année à la fin pour lever un doute (ex. « Ghost Rider 2007 »).</p></div>
       <button class="btn block" id="impSearch">Chercher dans TMDB</button>
     </div>
@@ -1151,6 +1321,7 @@ function renderImport(params) {
   }
 
   $('#impSearch').onclick = runSearch;
+  if ($('#impMic')) bindDictation($('#impMic'), $('#impText'));
 
   $('#impRows').addEventListener('click', async (e) => {
     const li = e.target.closest('.imp-row');
