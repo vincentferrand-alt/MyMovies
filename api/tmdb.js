@@ -13,12 +13,18 @@ const ALLOWED = [
   /^\/person\/\d+$/,
   /^\/person\/\d+\/combined_credits$/,
   /^\/genre\/(movie|tv)\/list$/,
+  /^\/movie\/(now_playing|upcoming|popular)$/,
+  /^\/tv\/(on_the_air|airing_today|popular)$/,
+  /^\/discover\/(movie|tv)$/,
   /^\/trending\/(all|movie|tv)\/(day|week)$/,
 ];
 
 const ALLOWED_PARAMS = new Set([
   'query', 'page', 'year', 'first_air_date_year', 'include_adult',
   'append_to_response', 'language', 'region', 'include_video_language',
+  'watch_region', 'with_watch_monetization_types', 'with_watch_providers', 'sort_by', 'vote_count.gte',
+  'primary_release_date.gte', 'primary_release_date.lte', 'first_air_date.gte', 'first_air_date.lte',
+  'release_date.gte', 'release_date.lte', 'with_release_type', 'with_genres', 'without_genres',
 ]);
 
 export default async function handler(req, res) {

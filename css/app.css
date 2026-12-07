@@ -193,11 +193,17 @@ textarea:focus, input[type="date"]:focus { border-color: var(--accent); }
 .btn:active { transform: scale(0.98); }
 
 /* Étoiles */
-.stars { display: inline-flex; gap: 2px; }
-.stars button { border: 0; background: none; padding: 2px; color: #4a4f5c; }
-.stars button svg { width: 32px; height: 32px; stroke-width: 1.5; }
-.stars button.on { color: var(--accent); }
-.stars button.on svg { fill: var(--accent); }
+.stars { position: relative; display: inline-block; vertical-align: middle; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: pointer; padding: 4px 0; }
+.stars .st-base, .stars .st-fill > div { display: flex; gap: 6px; white-space: nowrap; }
+.stars svg { width: 40px; height: 40px; stroke-width: 1.4; flex-shrink: 0; }
+.stars .st-base { color: #4a4f5c; }
+.stars .st-fill { position: absolute; top: 4px; left: 0; overflow: hidden; pointer-events: none; color: var(--accent); }
+.stars .st-fill svg { fill: var(--accent); }
+.stars .st-bubble { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 12px; font-weight: 800; font-size: 20px; color: var(--accent); min-width: 34px; }
+.stars.active svg { transform: scale(1.04); }
+.stars.ro { cursor: default; padding: 0; touch-action: auto; }
+.stars.ro .st-fill { top: 0; }
+.stars.ro .st-base, .stars.ro .st-fill > div { gap: 1px; }
 .stars.ro svg { width: 13px; height: 13px; }
 
 /* ---------- Fiche détaillée ---------- */
@@ -370,14 +376,16 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; font-we
 .tm { font-size: 12px !important; font-weight: 700; color: #fff !important; background: rgba(255,255,255,.08); padding: 1px 6px; border-radius: 6px; }
 .pill { font-size: 11px !important; font-weight: 700; color: var(--accent-ink) !important; background: var(--accent); padding: 1px 7px; border-radius: 6px; }
 .flow {
-  display: flex; gap: 0; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
-  margin: 0 -16px; padding: 26px calc(50% - 90px) 18px; perspective: 900px; -webkit-overflow-scrolling: touch;
+  --fw: min(64vw, 330px);
+  display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+  margin: 0 -16px; padding: 20px calc(50% - var(--fw) / 2) 16px; -webkit-overflow-scrolling: touch;
 }
 .flow::-webkit-scrollbar { display: none; }
-.fl { flex: 0 0 180px; scroll-snap-align: center; margin: 0 -18px; transition: transform .08s linear, opacity .08s linear; will-change: transform; text-decoration: none; }
-.fl .poster { border-radius: 12px; box-shadow: 0 18px 40px rgba(0,0,0,.6); -webkit-box-reflect: below 6px linear-gradient(transparent 70%, rgba(255,255,255,.18)); }
-@media (min-width: 720px) { .fl { flex-basis: 240px; margin: 0 -24px; } .flow { padding-left: calc(50% - 120px); padding-right: calc(50% - 120px); } }
-.flow-info { text-align: center; margin-top: 64px; display: grid; gap: 4px; justify-items: center; }
+.fl { flex: 0 0 var(--fw); scroll-snap-align: center; margin: 0 calc(var(--fw) * -0.11); transition: transform .08s linear, opacity .08s linear; will-change: transform; text-decoration: none; }
+.fl .poster { border-radius: 14px; box-shadow: 0 18px 40px rgba(0,0,0,.6); }
+@media (min-width: 600px) { .flow { --fw: min(44vw, 380px); } }
+@media (min-width: 1000px) { .flow { --fw: 360px; } }
+.flow-info { text-align: center; margin-top: 18px; display: grid; gap: 4px; justify-items: center; }
 .flow-info b { font-size: 20px; }
 .flow-info span { color: var(--muted); font-size: 14px; }
 .flow-info small { color: var(--muted); }
@@ -410,3 +418,36 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; font-we
 .ep .tm.hi { background: rgba(95,211,154,.18); color: var(--good) !important; }
 .ep img { width: 100%; border-radius: 8px; margin-top: 8px; }
 .ep p { margin: 8px 0 2px; font-size: 13.5px; color: #cfd2d9; }
+
+.flow-rates { display: flex; gap: 10px; justify-content: center; margin-top: 6px; }
+.flow-rates .rate { min-width: 92px; align-items: center; }
+
+/* ---- Lot 2 : thèmes, coups de cœur, partage, plus d'infos ---- */
+.count-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 10px; }
+.count-row .count { margin: 0; }
+.count-row .chip { padding: 4px 10px; font-size: 13px; cursor: pointer; color: var(--text); flex-shrink: 0; }
+.theme { margin-bottom: 6px; }
+.theme-h { display: flex; align-items: baseline; gap: 8px; }
+.theme-h span { color: var(--muted); font-size: 13px; font-weight: 500; }
+.theme .hscroll { grid-auto-columns: 118px; }
+@media (min-width: 600px) { .theme .hscroll { grid-auto-columns: 140px; } }
+.chip.toggle { cursor: pointer; color: var(--text); }
+.chip.toggle.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.badge.left.flag { top: auto; bottom: 6px; background: rgba(0,0,0,.65); font-size: 12px; padding: 2px 5px; line-height: 1.2; white-space: nowrap; }
+.flags { display: flex; gap: 8px; flex-wrap: wrap; }
+.flags .flag { flex: 1; min-width: 140px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; opacity: .75; }
+.flags .flag.on { opacity: 1; border-color: var(--accent); background: rgba(245,185,66,.16); }
+.share-btn { margin-top: 10px; cursor: pointer; color: var(--text); }
+details.more { margin-top: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--card); }
+details.more > summary { cursor: pointer; font-weight: 600; }
+details.more > summary small { color: var(--muted); font-weight: 400; }
+.more-body { margin-top: 12px; }
+.more-body h4 { margin: 16px 0 6px; font-size: 14px; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.wiki { font-size: 14px; line-height: 1.55; color: #d6d8de; margin: 0; }
+details.spoiler { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; }
+details.spoiler > summary { cursor: pointer; color: #ff9b8a; font-weight: 600; font-size: 14px; }
+details.spoiler .wiki { margin-top: 8px; }
+.share-preview { white-space: pre-wrap; font: 13px/1.45 inherit; font-family: inherit; color: var(--muted); background: var(--bg); border-radius: 10px; padding: 10px; max-height: 40vh; overflow: auto; margin-top: 12px; }

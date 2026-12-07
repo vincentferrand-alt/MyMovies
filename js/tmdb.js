@@ -36,6 +36,7 @@ export async function search(type, query) {
     overview: r.overview,
     rating: r.vote_average,
     popularity: r.popularity,
+    genreIds: r.genre_ids || [],
   }));
 }
 
@@ -44,7 +45,7 @@ const pick = (p) => ({ id: p.id, name: p.name, profile: p.profile_path || null }
 // Récupère toutes les infos utiles d'un film ou d'une série et les met
 // au format stocké dans la base.
 export async function details(type, id) {
-  const append = type === 'movie' ? 'credits,external_ids,release_dates' : 'credits,external_ids,content_ratings';
+  const append = type === 'movie' ? 'credits,external_ids,keywords' : 'credits,external_ids,keywords';
   let d = await tmdb(`/${type}/${id}`, { append_to_response: append }, { cache: false });
   let overview = d.overview;
   if (!overview) {
@@ -67,6 +68,7 @@ export async function details(type, id) {
     tmdbRating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
     tmdbVotes: d.vote_count || 0,
     imdbId: d.imdb_id || d.external_ids?.imdb_id || null,
+    keywords: (d.keywords?.keywords || d.keywords?.results || []).slice(0, 30).map((k) => k.name.toLowerCase()),
     cast,
     refreshedAt: Date.now(),
   };
@@ -109,6 +111,7 @@ export async function recommendations(type, id) {
     poster: r.poster_path,
     rating: r.vote_average,
     popularity: r.popularity,
+    genreIds: r.genre_ids || [],
   }));
 }
 
@@ -144,4 +147,99 @@ export async function omdb(imdbId) {
     omdbEnabled = !!d.enabled;
     return d.enabled ? d.ratings || null : null;
   } catch { return null; }
+}
+
+
+// ---------- Listes TMDB (sorties cinéma, streaming) ----------
+export const fromList = (r, type) => ({
+  tmdbId: r.id,
+  type: r.media_type === 'tv' || r.media_type === 'movie' ? r.media_type : type,
+  title: r.title || r.name,
+  year: (r.release_date || r.first_air_date || '').slice(0, 4),
+  date: r.release_date || r.first_air_date || '',
+  poster: r.poster_path,
+  rating: r.vote_average,
+  popularity: r.popularity,
+  genreIds: r.genre_ids || [],
+});
+
+export async function tmdbList(path, params = {}, type = 'movie', pages = 1) {
+  const out = [];
+  for (let page = 1; page <= pages; page++) {
+    const d = await tmdb(path, { ...params, page: String(page) });
+    out.push(...(d.results || []).map((r) => fromList(r, type)));
+    if (page >= (d.total_pages || 1)) break;
+  }
+  const seen = new Set();
+  return out.filter((x) => x.poster && (seen.has(x.type + x.tmdbId) ? false : seen.add(x.type + x.tmdbId)));
+}
+
+// Noms des genres TMDB en français (pour classer par thème les titres hors de ma base)
+let genresP = null;
+export function genreNames() {
+  if (!genresP) {
+    const cached = JSON.parse(localStorage.getItem('mm-genres') || 'null');
+    if (cached && Date.now() - cached.at < 30 * 86400000) genresP = Promise.resolve(cached.map);
+    else genresP = Promise.all([tmdb('/genre/movie/list'), tmdb('/genre/tv/list')]).then(([a, b]) => {
+      const map = {};
+      for (const g of [...(a.genres || []), ...(b.genres || [])]) map[g.id] = g.name;
+      localStorage.setItem('mm-genres', JSON.stringify({ at: Date.now(), map }));
+      return map;
+    }).catch(() => { genresP = null; return {}; });
+  }
+  return genresP;
+}
+
+// ---------- « Plus d'infos » : fiche technique TMDB + Wikipédia ----------
+export async function moreInfo(type, id, title, year) {
+  const d = await tmdb(`/${type}/${id}`, { append_to_response: 'external_ids' });
+  const facts = {
+    budget: d.budget || 0,
+    revenue: d.revenue || 0,
+    countries: (d.production_countries || d.origin_country || []).map((c) => c.name || c),
+    languages: (d.spoken_languages || []).map((l) => l.name || l.english_name).filter(Boolean),
+    companies: (d.production_companies || []).map((c) => c.name),
+    status: d.status || '',
+    originalLanguage: d.original_language || '',
+    releaseDate: d.release_date || d.first_air_date || '',
+    lastAirDate: d.last_air_date || '',
+    homepage: d.homepage || '',
+  };
+  let wiki = null;
+  try { wiki = await wikipedia(d.external_ids?.wikidata_id, title, year, type); } catch {}
+  return { facts, wiki };
+}
+
+const WP = 'https://fr.wikipedia.org/w/api.php';
+async function wikipedia(wikidataId, title, year, type) {
+  let page = null;
+  if (wikidataId) {
+    const r = await fetch(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(wikidataId)}&props=sitelinks&sitefilter=frwiki&format=json&origin=*`);
+    const j = await r.json();
+    page = j.entities?.[wikidataId]?.sitelinks?.frwiki?.title || null;
+  }
+  if (!page) {
+    const q = `${title} ${year || ''} ${type === 'tv' ? 'série télévisée' : 'film'}`;
+    const r = await fetch(`${WP}?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=1&format=json&origin=*`);
+    const j = await r.json();
+    page = j.query?.search?.[0]?.title || null;
+  }
+  if (!page) return null;
+  const r = await fetch(`${WP}?action=query&prop=extracts&explaintext=1&redirects=1&titles=${encodeURIComponent(page)}&format=json&origin=*`);
+  const j = await r.json();
+  const pg = Object.values(j.query?.pages || {})[0];
+  const text = pg?.extract || '';
+  if (!text) return null;
+  // Découpe en sections « == Titre == »
+  const parts = text.split(/\n(?==+ [^=]+ =+\n?)/);
+  const intro = parts[0].trim();
+  let plot = '';
+  for (const part of parts.slice(1)) {
+    const m = part.match(/^(=+) ([^=]+?) =+/);
+    if (m && /synopsis|résumé|intrigue|histoire|scénario|trame/i.test(m[2]) && m[1].length === 2) {
+      plot = part.replace(/^=+ [^=]+ =+\s*/, '').replace(/\n=+ [^=]+ =+\s*/g, '\n\n').trim();
+      break;
+    }
+  }
+  return { title: pg.title, url: `https://fr.wikipedia.org/wiki/${encodeURIComponent(pg.title.replace(/ /g, '_'))}`, intro: intro.slice(0, 2500), plot: plot.slice(0, 6000) };
 }
