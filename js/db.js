@@ -49,6 +49,7 @@ export const keyOf = (type, tmdbId) => `${type}-${tmdbId}`;
 export async function put(item) {
   item.updatedAt = Date.now();
   items.set(item.id, item);
+  markDirty([item.id]);
   await tx('readwrite', (s) => s.put(item));
   emit();
   return item;
@@ -56,18 +57,53 @@ export async function put(item) {
 
 export async function putMany(list) {
   for (const it of list) items.set(it.id, it);
+  markDirty(list.map((x) => x.id));
   await tx('readwrite', (s) => { for (const it of list) s.put(it); });
   emit();
 }
 
+// Titres supprimés (pour propager la suppression aux autres appareils)
+const TOMB = 'mm-tombstones';
+const DIRTY = 'mm-dirty';
+export const dirty = () => new Set(JSON.parse(localStorage.getItem(DIRTY) || '[]'));
+const markDirty = (ids) => { const d = dirty(); ids.forEach((i) => d.add(i)); localStorage.setItem(DIRTY, JSON.stringify([...d])); };
+export const markAllDirty = () => markDirty([...items.keys(), ...Object.keys(tombstones())]);
+export const clearDirty = (ids) => { const d = dirty(); ids.forEach((i) => d.delete(i)); localStorage.setItem(DIRTY, JSON.stringify([...d])); };
+export const tombstones = () => JSON.parse(localStorage.getItem(TOMB) || '{}');
+const setTomb = (t) => localStorage.setItem(TOMB, JSON.stringify(t));
+
+// Écrit des titres venus d'un autre appareil sans changer leur date de mise à jour.
+export async function applyRemote(list) {
+  const t = tombstones();
+  const puts = [], dels = [];
+  for (const r of list) {
+    const cur = items.get(r.id);
+    const localTs = Math.max(cur?.updatedAt || 0, t[r.id] || 0);
+    if ((r.updatedAt || 0) <= localTs) continue;
+    if (r.deleted) { if (cur) dels.push(r.id); t[r.id] = r.updatedAt; }
+    else { puts.push(r); delete t[r.id]; }
+  }
+  if (!puts.length && !dels.length) return 0;
+  for (const it of puts) items.set(it.id, it);
+  for (const id of dels) items.delete(id);
+  setTomb(t);
+  await tx('readwrite', (s) => { for (const it of puts) s.put(it); for (const id of dels) s.delete(id); });
+  emit();
+  return puts.length + dels.length;
+}
+
 export async function remove(id) {
+  setTomb({ ...tombstones(), [id]: Date.now() });
+  markDirty([id]);
   items.delete(id);
   await tx('readwrite', (s) => s.delete(id));
   emit();
 }
 
+// Efface cet appareil seulement (la synchro pourra tout ramener).
 export async function clear() {
   items.clear();
+  localStorage.removeItem(DIRTY);
   await tx('readwrite', (s) => s.clear());
   emit();
 }

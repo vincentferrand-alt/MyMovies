@@ -325,3 +325,5 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; font-we
 .imp-bar .btn { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
 .imp-main .info span { white-space: normal; }
 .imp-alt .row { flex-wrap: nowrap; }
+.btn.rec { background: var(--danger); color: #fff; border-color: transparent; animation: pulse 1.4s infinite; }
+@keyframes pulse { 50% { opacity: 0.75; } }

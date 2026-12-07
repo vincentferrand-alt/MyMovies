@@ -13,6 +13,7 @@ Application web installable (PWA) pour suivre mes **films et séries** : ceux qu
 
 - Site statique (HTML/CSS/JS sans build) + fonctions serverless Vercel dans `api/`.
 - `api/tmdb.js` : proxy vers l'API TMDB. La clé reste côté serveur.
+- `api/sync.js` : synchro entre appareils (Upstash Redis), clé = empreinte SHA-256 d'un code choisi dans Réglages.
 - `api/omdb.js` : notes IMDb / Rotten Tomatoes / Metacritic, inactif tant que la clé n'existe pas.
 
 ### Variables d'environnement (Vercel)
@@ -21,6 +22,7 @@ Application web installable (PWA) pour suivre mes **films et séries** : ceux qu
 | --- | --- | --- |
 | `TMDB_API_KEY` | oui | Clé API v3 TMDB (un jeton v4 « Read Access Token » marche aussi) |
 | `OMDB_API_KEY` | non | Active les notes IMDb et Rotten Tomatoes sur les fiches |
+| `KV_REST_API_URL` / `KV_REST_API_TOKEN` | non | Synchro entre appareils (ajoutées automatiquement par l'intégration Upstash Redis de Vercel) |
 
 Après l'ajout ou la modification d'une variable, relancer un déploiement sur Vercel.
 
