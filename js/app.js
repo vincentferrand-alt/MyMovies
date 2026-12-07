@@ -133,14 +133,17 @@ let currentRoute = '';
 let navDepth = 0;
 
 function route() {
-  const hash = location.hash.replace(/^#\/?/, '') || 'vu';
+  const full = location.hash.replace(/^#\/?/, '') || 'vu';
+  const qi = full.indexOf('?');
+  const hash = qi < 0 ? full : full.slice(0, qi);
+  const params = new URLSearchParams(qi < 0 ? '' : full.slice(qi + 1));
   const [name, ...args] = hash.split('/');
   currentRoute = name;
   const isTab = name in TABS;
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
   $('#backBtn').hidden = isTab;
   $('#settingsBtn').hidden = !isTab;
-  $('#addBtn').hidden = name === 'reglages';
+  $('#addBtn').hidden = name === 'reglages' || name === 'import';
   $('#pageTitle').textContent = TABS[name] || '';
   window.scrollTo(0, 0);
   view.innerHTML = '';
@@ -153,6 +156,7 @@ function route() {
     case 'fiche': return renderDetail(args[0], Number(args[1]));
     case 'personne': return renderPerson(Number(args[0]));
     case 'reglages': return renderSettings();
+    case 'import': return renderImport(params);
     default: location.hash = '#/vu';
   }
 }
@@ -346,8 +350,10 @@ function renderSearchStep() {
       ${ICON.search}
       <input type="search" id="addQ" placeholder="Titre du film" autocomplete="off" autocorrect="off" enterkeyhint="search" value="${esc(addState.query)}">
     </div>
-    <div class="body"><ul class="results" id="addResults"></ul></div>`;
+    <div class="body"><ul class="results" id="addResults"></ul>
+      <p class="hint" style="text-align:center;margin-top:18px">Plusieurs titres d’un coup ? <a href="#/import" id="toImport" style="color:var(--accent)">Import en lot</a></p></div>`;
   $('#sheetClose').onclick = closeSheet;
+  $('#toImport').onclick = closeSheet;
   const input = $('#addQ');
   const segBtns = $$('#addType button');
   const paintSeg = () => {
@@ -881,6 +887,12 @@ async function renderSettings() {
     </div>
 
     <div class="panel">
+      <h3>Import en lot</h3>
+      <p>Collez une liste de titres (un par ligne) : chaque titre est cherché dans TMDB, vous validez, puis tout est ajouté d’un coup.</p>
+      <a class="btn ghost block" href="#/import">Importer une liste de titres</a>
+    </div>
+
+    <div class="panel">
       <h3>Mise à jour des infos</h3>
       <p>Les séries se mettent à jour toutes seules (dates des prochains épisodes). Vous pouvez aussi tout actualiser d’un coup.</p>
       <button class="btn ghost block" id="refreshAll">Actualiser toutes les fiches (${all.length})</button>
@@ -911,7 +923,7 @@ async function renderSettings() {
       <h3>Zone sensible</h3>
       <button class="btn danger block" id="wipeBtn">Effacer toute ma base</button>
     </div>
-    <p class="source">MyMovies · version 1.0</p>`;
+    <p class="source">MyMovies · version 1.1</p>`;
 
   $('#exportBtn').onclick = exportBase;
   $('#importBtn').onclick = () => $('#importFile').click();
@@ -977,3 +989,205 @@ async function exportBase() {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 })();
+
+// ======================================================================
+// Import en lot : une liste de titres → recherche TMDB → validation → ajout
+// Format d'une ligne : « Titre [année] »  (facultatif : « // texte d'origine »,
+// et un « ? » au début pour signaler un titre incertain à vérifier)
+// ======================================================================
+const simKey = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim();
+function similarity(a, b) {
+  a = simKey(a); b = simKey(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const grams = (s) => { const g = new Map(); const t = ` ${s} `; for (let i = 0; i < t.length - 1; i++) { const k = t.slice(i, i + 2); g.set(k, (g.get(k) || 0) + 1); } return g; };
+  const ga = grams(a), gb = grams(b);
+  let inter = 0, na = 0, nb = 0;
+  for (const v of ga.values()) na += v;
+  for (const v of gb.values()) nb += v;
+  for (const [k, v] of ga) inter += Math.min(v, gb.get(k) || 0);
+  return (2 * inter) / (na + nb);
+}
+
+function parseLine(raw) {
+  let [q, said = ''] = raw.split('//').map((x) => x.trim());
+  const doubtful = q.startsWith('?');
+  q = q.replace(/^\?\s*/, '');
+  let year = '';
+  const m = q.match(/^(.+?)[\s(]+((?:19|20)\d{2})\)?$/);
+  if (m) { q = m[1].trim(); year = m[2]; }
+  return { raw, query: q, year, said, doubtful };
+}
+
+async function matchLine(type, line) {
+  const p = { query: line.query };
+  let res = [];
+  if (line.year) {
+    try { res = await tmdbSearchYear(type, line.query, line.year); } catch {}
+  }
+  if (!res.length) res = await search(type, line.query);
+  const scored = res.slice(0, 10).map((r, rank) => {
+    const sim = Math.max(similarity(line.query, r.title), similarity(line.query, r.originalTitle || ''));
+    const yearBonus = line.year && r.year === line.year ? 0.15 : 0;
+    return { ...r, sim, score: sim + yearBonus + 0.08 / (rank + 1) };
+  }).sort((a, b) => b.score - a.score);
+  return scored;
+}
+
+async function tmdbSearchYear(type, query, year) {
+  const d = await tmdb(`/search/${type}`, type === 'movie' ? { query, year } : { query, first_air_date_year: year });
+  return (d.results || []).map((r) => ({
+    tmdbId: r.id, type, title: r.title || r.name, originalTitle: r.original_title || r.original_name,
+    year: (r.release_date || r.first_air_date || '').slice(0, 4), poster: r.poster_path, rating: r.vote_average,
+  }));
+}
+
+function renderImport(params) {
+  $('#pageTitle').textContent = 'Import en lot';
+  const st = {
+    type: params.get('t') === 'tv' ? 'tv' : 'movie',
+    status: ['seen', 'towatch'].includes(params.get('s')) ? params.get('s') : '',
+    text: params.get('l') || '',
+    rows: [],
+  };
+
+  view.innerHTML = `
+    <div class="panel">
+      <div class="field"><label>Type</label>
+        <div class="seg big" id="impType"><button data-v="movie">🎬 Films</button><button data-v="tv">📺 Séries</button></div></div>
+      <div class="field"><label>Ajouter dans</label>
+        <div class="seg big" id="impStatus"><button data-v="seen">✓ Vu</button><button data-v="towatch">À voir</button></div></div>
+      <div class="field"><label>Titres, un par ligne</label>
+        <textarea id="impText" rows="8" placeholder="Inception&#10;Le Menu 2022&#10;Donnie Darko">${esc(st.text)}</textarea>
+        <p class="hint" style="margin:6px 0 0">Ajoutez l’année à la fin pour lever un doute (ex. « Ghost Rider 2007 »).</p></div>
+      <button class="btn block" id="impSearch">Chercher dans TMDB</button>
+    </div>
+    <div id="impSummary" class="count"></div>
+    <ul class="imp" id="impRows"></ul>
+    <div class="imp-bar" id="impBar" hidden><button class="btn block" id="impAdd"></button></div>`;
+
+  const paintSegs = () => {
+    $$('#impType button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.type));
+    $$('#impStatus button').forEach((b) => b.classList.toggle('on', b.dataset.v === st.status));
+    paintBar();
+  };
+  $$('#impType button').forEach((b) => b.onclick = () => { if (st.type !== b.dataset.v) { st.type = b.dataset.v; paintSegs(); if (st.rows.length) runSearch(); } });
+  $$('#impStatus button').forEach((b) => b.onclick = () => { st.status = b.dataset.v; paintSegs(); });
+
+  const label = { ok: 'Trouvé', check: 'À vérifier', none: 'Introuvable', dup: 'Déjà dans ma base', skip: 'Ignoré' };
+
+  function rowHTML(r, k) {
+    const m = r.match;
+    const state = r.state;
+    return `<li class="imp-row ${state}" data-k="${k}">
+      <label class="imp-main">
+        <input type="checkbox" ${r.checked ? 'checked' : ''} ${!m || state === 'dup' ? 'disabled' : ''}>
+        <div class="thumb">${m?.poster ? `<img src="${img(m.poster, 'w92')}" alt="" loading="lazy">` : ''}</div>
+        <div class="info">
+          ${m ? `<b>${esc(m.title)}${m.year ? ` (${m.year})` : ''}</b>${m.originalTitle && m.originalTitle !== m.title ? `<span>${esc(m.originalTitle)}</span>` : ''}` : `<b class="muted">Aucune correspondance</b>`}
+          <span>Votre ligne : « ${esc(r.line.said || r.line.raw)} »</span>
+          <span class="tag ${state}">${label[state]}</span>
+        </div>
+      </label>
+      <button class="textbtn imp-change">${r.open ? 'Fermer' : 'Changer'}</button>
+      ${r.open ? `<div class="imp-alt">
+        <div class="row"><input type="search" class="imp-q" value="${esc(r.line.query)}" style="flex:1;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--bg2);padding:0 10px;font-size:16px">
+          <button class="btn small imp-research">Chercher</button></div>
+        <ul class="results">${(r.alts || []).slice(0, 8).map((a, j) => `<li><button class="pick imp-pick" data-j="${j}">
+          <div class="thumb">${a.poster ? `<img src="${img(a.poster, 'w92')}" alt="" loading="lazy">` : ''}</div>
+          <div class="info"><b>${esc(a.title)}</b><span>${esc([a.year, a.originalTitle !== a.title ? a.originalTitle : ''].filter(Boolean).join(' · '))}</span></div></button></li>`).join('') || '<li class="hint">Aucun résultat.</li>'}</ul>
+        <button class="btn ghost small imp-skip">Ignorer cette ligne</button>
+      </div>` : ''}
+    </li>`;
+  }
+
+  function paintRows() {
+    $('#impRows').innerHTML = st.rows.map(rowHTML).join('');
+    const c = (s) => st.rows.filter((r) => r.state === s).length;
+    $('#impSummary').textContent = st.rows.length
+      ? `${st.rows.length} lignes · ${c('ok')} trouvées · ${c('check')} à vérifier · ${c('none')} introuvables${c('dup') ? ` · ${c('dup')} déjà dans la base` : ''}`
+      : '';
+    paintBar();
+  }
+
+  function paintBar() {
+    const n = st.rows.filter((r) => r.checked && r.match).length;
+    const bar = $('#impBar'), btn = $('#impAdd');
+    if (!bar) return;
+    bar.hidden = !st.rows.length;
+    btn.disabled = !n || !st.status;
+    btn.textContent = !st.status ? 'Choisissez « Vu » ou « À voir » en haut'
+      : `Ajouter ${n} titre${n > 1 ? 's' : ''} dans « ${st.status === 'seen' ? 'Vu' : 'À voir'} »`;
+  }
+
+  function setMatch(r, m, state) {
+    r.match = m;
+    const dup = m && db.has(db.keyOf(st.type, m.tmdbId));
+    r.state = !m ? 'none' : dup ? 'dup' : state;
+    r.checked = r.state === 'ok';
+  }
+
+  async function runSearch() {
+    const lines = $('#impText').value.split('\n').map((x) => x.trim()).filter(Boolean).map(parseLine);
+    if (!lines.length) { toast('Ajoutez au moins un titre'); return; }
+    st.rows = lines.map((line) => ({ line, state: 'none', match: null, alts: [], checked: false, open: false }));
+    const btn = $('#impSearch');
+    btn.disabled = true;
+    let done = 0;
+    $('#impRows').innerHTML = '';
+    await pool(st.rows, 3, async (r) => {
+      try {
+        const alts = await matchLine(st.type, r.line);
+        r.alts = alts;
+        const best = alts[0];
+        const sure = best && best.sim >= 0.8 && !r.line.doubtful && !(alts[1] && alts[1].sim >= 0.95 && !r.line.year);
+        setMatch(r, best || null, sure ? 'ok' : 'check');
+      } catch (e) { r.state = 'none'; }
+      btn.textContent = `Recherche… ${++done}/${st.rows.length}`;
+    });
+    btn.disabled = false;
+    btn.textContent = 'Relancer la recherche';
+    paintRows();
+  }
+
+  $('#impSearch').onclick = runSearch;
+
+  $('#impRows').addEventListener('click', async (e) => {
+    const li = e.target.closest('.imp-row');
+    if (!li) return;
+    const r = st.rows[Number(li.dataset.k)];
+    if (e.target.matches('input[type=checkbox]')) { r.checked = e.target.checked; paintBar(); return; }
+    if (e.target.closest('.imp-change')) { r.open = !r.open; paintRows(); return; }
+    if (e.target.closest('.imp-skip')) { r.match = null; r.state = 'skip'; r.checked = false; r.open = false; paintRows(); return; }
+    const pick = e.target.closest('.imp-pick');
+    if (pick) { setMatch(r, r.alts[Number(pick.dataset.j)], 'ok'); if (r.state === 'ok') r.checked = true; r.open = false; paintRows(); return; }
+    if (e.target.closest('.imp-research')) {
+      const q = li.querySelector('.imp-q').value.trim();
+      if (!q) return;
+      r.line = { ...parseLine(q), said: r.line.said || r.line.raw };
+      try { r.alts = await matchLine(st.type, r.line); } catch { r.alts = []; }
+      paintRows();
+    }
+  });
+  $('#impRows').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('.imp-q')) { e.preventDefault(); e.target.closest('.imp-row').querySelector('.imp-research').click(); }
+  });
+
+  $('#impAdd').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const todo = st.rows.filter((r) => r.checked && r.match);
+    if (!todo.length || !st.status) return;
+    btn.disabled = true;
+    let done = 0, failed = 0;
+    await pool(todo, 3, async (r) => {
+      try { await addTitle(st.type, r.match.tmdbId, { status: st.status }); r.state = 'dup'; r.checked = false; }
+      catch { failed++; }
+      btn.textContent = `Ajout… ${++done}/${todo.length}`;
+    });
+    paintRows();
+    toast(`${todo.length - failed} titre${todo.length - failed > 1 ? 's' : ''} ajouté${todo.length - failed > 1 ? 's' : ''}${failed ? ` · ${failed} en échec` : ''}`);
+  };
+
+  paintSegs();
+  if (st.text) runSearch();
+}
