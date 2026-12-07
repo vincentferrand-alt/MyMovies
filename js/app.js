@@ -87,7 +87,17 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
+
+// Android / Chrome : on garde la proposition d'installation pour un bouton maison.
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  const p = document.getElementById('androidInstall');
+  if (p) p.hidden = false;
+});
+window.addEventListener('appinstalled', () => { installPrompt = null; toast('MyMovies est installée ✓'); });
 
 // Reconnaissance vocale du navigateur (Safari iOS 14.5+, Chrome Android).
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -944,6 +954,12 @@ async function renderSettings() {
       <button class="btn ghost block" id="refreshAll">Actualiser toutes les fiches (${all.length})</button>
     </div>
 
+    ${isStandalone ? '' : `<div class="panel" id="androidInstall" ${installPrompt ? '' : 'hidden'}>
+      <h3>Installer sur Android</h3>
+      <p>Ajoute MyMovies comme une vraie appli (écran d’accueil et liste des applis).</p>
+      <button class="btn block" id="installBtn">Installer l’appli</button>
+    </div>`}
+
     ${isStandalone ? '' : `<div class="panel">
       <h3>Installer sur iPhone / iPad</h3>
       <ol>
@@ -972,6 +988,14 @@ async function renderSettings() {
     <p class="source">MyMovies · version ${APP_VERSION}</p>`;
 
   $('#updateBtn').onclick = updateApp;
+  if ($('#installBtn')) $('#installBtn').onclick = async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    const r = await installPrompt.userChoice.catch(() => null);
+    installPrompt = null;
+    $('#androidInstall').hidden = true;
+    if (r?.outcome === 'accepted') toast('Installation en cours… regardez dans la liste de vos applis');
+  };
   setupSyncPanel();
   $('#exportBtn').onclick = exportBase;
   $('#importBtn').onclick = () => $('#importFile').click();
