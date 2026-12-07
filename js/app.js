@@ -87,7 +87,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -232,54 +232,95 @@ const SORTS = {
   next: { label: 'Prochain épisode', key: (i) => i.nextEpisode?.date || '9999', dir: 'asc' },
 };
 
+const VIEW_ICONS = {
+  grid: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="4" height="5" rx="1"/><rect x="3" y="15" width="4" height="5" rx="1"/><path d="M10 6h11M10 9h7M10 17h11M10 20h7"/></svg>',
+  flow: '<svg viewBox="0 0 24 24"><rect x="8" y="4" width="8" height="16" rx="1.5"/><path d="M5 6.5v11M2 8v8M19 6.5v11M22 8v8"/></svg>',
+  filter: '<svg viewBox="0 0 24 24"><path d="M3 5h18M6 12h12M10 19h4"/></svg>',
+};
+const RATING_FILTERS = [['', 'Toutes'], ['5', '★★★★★'], ['4', '★★★★ et +'], ['3', '★★★ et +'], ['none', 'Pas encore notés']];
+
 function renderList(status) {
   const key = status === 'seen' ? 'seen' : 'towatch';
   const p = listPrefs(key);
+  p.view ||= 'grid';
   const sortOpts = Object.entries(SORTS).filter(([, s]) => !s.only || s.only === status);
   if (!SORTS[p.sort] || (SORTS[p.sort].only && SORTS[p.sort].only !== status)) p.sort = 'added';
 
   view.innerHTML = `
     <div class="controls">
-      <div class="searchbox">
-        ${ICON.search}
-        <input type="search" id="q" placeholder="Titre, acteur, réalisateur…" autocomplete="off" enterkeyhint="search" value="${esc(p.q || '')}">
-        <button class="clear" id="qClear" aria-label="Effacer" ${p.q ? '' : 'hidden'}>✕</button>
-      </div>
-      <div class="row scroll">
-        <div class="seg" id="typeSeg">
-          <button data-v="all">Tous</button><button data-v="movie">Films</button><button data-v="tv">Séries</button>
+      <div class="row" style="flex-wrap:nowrap">
+        <div class="searchbox" style="flex:1">
+          ${ICON.search}
+          <input type="search" id="q" placeholder="Titre, acteur, réalisateur…" autocomplete="off" enterkeyhint="search" value="${esc(p.q || '')}">
+          <button class="clear" id="qClear" aria-label="Effacer" ${p.q ? '' : 'hidden'}>✕</button>
         </div>
-        <select class="select" id="sortSel" aria-label="Trier par">
-          ${sortOpts.map(([k, s]) => `<option value="${k}">${s.label}</option>`).join('')}
-        </select>
-        <button class="dir-btn" id="dirBtn" aria-label="Inverser l'ordre"></button>
-        <select class="select" id="genreSel" aria-label="Genre"></select>
+        <button class="dir-btn filt-btn" id="filtBtn" aria-label="Filtres et tri">${VIEW_ICONS.filter}<i id="filtDot"></i></button>
+      </div>
+      <div class="row" style="justify-content:space-between;flex-wrap:nowrap">
+        <div class="seg" id="typeSeg"><button data-v="all">Tous</button><button data-v="movie">Films</button><button data-v="tv">Séries</button></div>
+        <div class="seg views" id="viewSeg">
+          <button data-v="grid" aria-label="Affiches">${VIEW_ICONS.grid}</button>
+          <button data-v="list" aria-label="Liste">${VIEW_ICONS.list}</button>
+          <button data-v="flow" aria-label="Jaquettes">${VIEW_ICONS.flow}</button>
+        </div>
       </div>
     </div>
-    <div class="count" id="count"></div>
-    <div id="gridWrap"></div>`;
+    <div class="lib" id="lib">
+      <div class="aside-backdrop" id="asideBd"></div>
+      <aside class="aside" id="aside">
+        <div class="aside-head"><b>Trier et filtrer</b><button class="textbtn" id="asideClose">OK</button></div>
+        <h4>Trier par</h4>
+        <div class="opts" id="sortOpts">${sortOpts.map(([k, s]) => `<button data-v="${k}">${s.label}</button>`).join('')}</div>
+        <button class="btn ghost small mt" id="dirBtn" style="width:100%"></button>
+        <h4>Ma note</h4>
+        <div class="opts" id="rateOpts">${RATING_FILTERS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
+        <h4>Genre</h4>
+        <div class="opts" id="genreOpts"></div>
+        <h4>Époque</h4>
+        <div class="opts" id="decadeOpts"></div>
+        <button class="btn ghost small mt" id="resetFilt" style="width:100%">Effacer les filtres</button>
+      </aside>
+      <div class="lib-main">
+        <div class="count" id="count"></div>
+        <div id="gridWrap"></div>
+      </div>
+    </div>`;
 
   const q = $('#q'), qClear = $('#qClear');
-  const segBtns = $$('#typeSeg button');
-  const sortSel = $('#sortSel'), dirBtn = $('#dirBtn'), genreSel = $('#genreSel');
-  sortSel.value = p.sort;
+  const lib = $('#lib');
+  const openAside = (on) => lib.classList.toggle('aside-open', on);
+  $('#filtBtn').onclick = () => openAside(!lib.classList.contains('aside-open'));
+  $('#asideClose').onclick = $('#asideBd').onclick = () => openAside(false);
+
+  const decadeOf = (i) => { const y = Number(i.year); return y ? `${Math.floor(y / 10) * 10}` : ''; };
 
   const paint = () => {
-    segBtns.forEach((b) => b.classList.toggle('on', b.dataset.v === p.type));
-    dirBtn.innerHTML = p.dir === 'asc' ? ICON.up : ICON.down;
+    $$('#typeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.type));
+    $$('#viewSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.view));
+    $$('#sortOpts button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.sort));
+    $$('#rateOpts button').forEach((b) => b.classList.toggle('on', b.dataset.v === (p.rating || '')));
+    $('#dirBtn').innerHTML = `${p.dir === 'asc' ? ICON.up : ICON.down} ${p.dir === 'asc' ? 'Ordre croissant' : 'Ordre décroissant'}`;
+    lib.classList.toggle('mode-list', p.view === 'list');
     savePrefs();
 
     const base = db.all().filter((i) => i.status === status);
-    // Genres présents dans la liste
-    const genres = [...new Set(base.filter((i) => p.type === 'all' || i.type === p.type).flatMap((i) => i.genres || []))].sort((a, b) => a.localeCompare(b, 'fr'));
+    const ofType = base.filter((i) => p.type === 'all' || i.type === p.type);
+    const genres = [...new Set(ofType.flatMap((i) => i.genres || []))].sort((a, b) => a.localeCompare(b, 'fr'));
     if (p.genre && !genres.includes(p.genre)) p.genre = '';
-    genreSel.innerHTML = `<option value="">Tous les genres</option>` + genres.map((g) => `<option ${g === p.genre ? 'selected' : ''}>${esc(g)}</option>`).join('');
+    $('#genreOpts').innerHTML = [['', 'Tous'], ...genres.map((g) => [g, g])].map(([v, l]) => `<button data-v="${esc(v)}" class="${v === (p.genre || '') ? 'on' : ''}">${esc(l)}</button>`).join('');
+    const decades = [...new Set(ofType.map(decadeOf).filter(Boolean))].sort().reverse();
+    if (p.decade && !decades.includes(p.decade)) p.decade = '';
+    $('#decadeOpts').innerHTML = [['', 'Toutes'], ...decades.map((d) => [d, `Années ${d}`])]
+      .map(([v, l]) => `<button data-v="${v}" class="${v === (p.decade || '') ? 'on' : ''}">${l}</button>`).join('');
 
-    let list = base.filter((i) => (p.type === 'all' || i.type === p.type) && (!p.genre || (i.genres || []).includes(p.genre)));
+    let list = ofType.filter((i) => !p.genre || (i.genres || []).includes(p.genre));
+    if (p.decade) list = list.filter((i) => decadeOf(i) === p.decade);
+    if (p.rating === 'none') list = list.filter((i) => !i.myRating);
+    else if (p.rating) list = list.filter((i) => (i.myRating || 0) >= Number(p.rating));
 
-    // Recherche : titre, titre original, acteurs, réalisateurs / créateurs
     const query = norm(p.q || '').trim();
-    let matchedPeople = new Set();
+    const matchedPeople = new Set();
     if (query) {
       list = list.filter((i) => {
         if (norm(i.title).includes(query) || norm(i.originalTitle).includes(query)) return true;
@@ -296,9 +337,12 @@ function renderList(status) {
       return p.dir === 'asc' ? r : -r;
     });
 
+    const activeFilters = [p.genre, p.decade, p.rating].filter(Boolean).length;
+    $('#filtDot').hidden = !activeFilters;
+
     const total = base.length;
     const peopleHint = matchedPeople.size ? ` · avec ${[...matchedPeople].slice(0, 3).join(', ')}` : '';
-    $('#count').textContent = total ? `${list.length} titre${list.length > 1 ? 's' : ''}${list.length !== total ? ` sur ${total}` : ''}${peopleHint}` : '';
+    $('#count').textContent = total ? `${list.length} titre${list.length > 1 ? 's' : ''}${list.length !== total ? ` sur ${total}` : ''} · tri : ${s.label.toLowerCase()}${peopleHint}` : '';
 
     const wrap = $('#gridWrap');
     if (!total) {
@@ -308,20 +352,85 @@ function renderList(status) {
       return;
     }
     if (!list.length) { wrap.innerHTML = emptyHTML('🔎', 'Aucun résultat', 'Essayez un autre mot, ou retirez un filtre.'); return; }
-    wrap.innerHTML = `<div class="grid">${list.map(cardHTML).join('')}</div>`;
+    if (p.view === 'list') wrap.innerHTML = `<div class="rows">${list.map(rowItemHTML).join('')}</div>`;
+    else if (p.view === 'flow') renderFlow(wrap, list);
+    else wrap.innerHTML = `<div class="grid">${list.map(cardHTML).join('')}</div>`;
   };
   updateGrid = paint;
 
   q.addEventListener('input', debounce(() => { p.q = q.value; qClear.hidden = !q.value; paint(); }, 120));
   qClear.addEventListener('click', () => { q.value = ''; p.q = ''; qClear.hidden = true; paint(); q.focus(); });
-  segBtns.forEach((b) => b.addEventListener('click', () => { p.type = b.dataset.v; paint(); }));
-  sortSel.addEventListener('change', () => { p.sort = sortSel.value; p.dir = SORTS[p.sort].dir; paint(); });
-  dirBtn.addEventListener('click', () => { p.dir = p.dir === 'asc' ? 'desc' : 'asc'; paint(); });
-  genreSel.addEventListener('change', () => { p.genre = genreSel.value; paint(); });
+  $('#typeSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.type = b.dataset.v; paint(); } };
+  $('#viewSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.view = b.dataset.v; paint(); } };
+  $('#sortOpts').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.sort = b.dataset.v; p.dir = SORTS[p.sort].dir; paint(); } };
+  $('#rateOpts').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.rating = b.dataset.v; paint(); } };
+  $('#genreOpts').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.genre = b.dataset.v; paint(); } };
+  $('#decadeOpts').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.decade = b.dataset.v; paint(); } };
+  $('#dirBtn').onclick = () => { p.dir = p.dir === 'asc' ? 'desc' : 'asc'; paint(); };
+  $('#resetFilt').onclick = () => { p.genre = ''; p.decade = ''; p.rating = ''; paint(); };
   paint();
 
-  // Mise à jour discrète des séries (dates des prochains épisodes).
   backgroundRefresh(db.all().filter((i) => i.status === status && i.type === 'tv'));
+}
+
+function rowItemHTML(i) {
+  const meta = [i.year, typeLabel(i.type), i.type === 'tv' ? (i.seasons ? `${i.seasons} saison${i.seasons > 1 ? 's' : ''}` : '') : runtime(i.runtime)].filter(Boolean).join(' · ');
+  const next = i.type === 'tv' && i.nextEpisode?.date && daysUntil(i.nextEpisode.date) >= 0
+    ? `<span class="pill">S${i.nextEpisode.season}E${i.nextEpisode.episode} · ${fmtDate(i.nextEpisode.date, { day: 'numeric', month: 'short' })}</span>` : '';
+  return `<a class="rowitem" href="#/fiche/${i.type}/${i.tmdbId}">
+    <div class="poster">${i.poster ? `<img src="${img(i.poster, 'w154')}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(i.title)}</div>`}</div>
+    <div class="ri">
+      <b>${esc(i.title)}</b>
+      <span>${esc(meta)}</span>
+      <span class="g">${esc((i.genres || []).slice(0, 3).join(', '))}</span>
+      <div class="rr">${i.myRating ? starsHTML(i.myRating, { readonly: true }) : '<span class="muted">Pas noté</span>'}
+        ${i.tmdbRating ? `<span class="tm">TMDB ${i.tmdbRating.toFixed(1)}</span>` : ''}${next}</div>
+    </div></a>`;
+}
+
+// Carrousel de jaquettes avec effet 3D (« coverflow »)
+function renderFlow(wrap, list) {
+  wrap.innerHTML = `<div class="flow" id="flow">${list.map((i) => `
+      <a class="fl" href="#/fiche/${i.type}/${i.tmdbId}" data-id="${i.id}">
+        <div class="poster">${i.poster ? `<img src="${img(i.poster, 'w500')}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(i.title)}</div>`}</div>
+      </a>`).join('')}</div>
+    <div class="flow-info" id="flowInfo"></div>`;
+  const flow = $('#flow');
+  const items = $$('.fl', flow);
+  const info = $('#flowInfo');
+  let current = -1;
+  const update = () => {
+    if (!flow.isConnected) { window.removeEventListener('resize', update); return; }
+    const mid = flow.scrollLeft + flow.clientWidth / 2;
+    let best = 0, bestD = Infinity;
+    items.forEach((el, k) => {
+      const c = el.offsetLeft + el.offsetWidth / 2;
+      const d = (c - mid) / el.offsetWidth; // distance en « cartes »
+      const a = Math.max(-1, Math.min(1, d));
+      el.style.transform = `perspective(900px) translateZ(${-Math.abs(a) * 140}px) rotateY(${-a * 42}deg) scale(${1 - Math.min(Math.abs(d), 2) * 0.06})`;
+      el.style.zIndex = String(100 - Math.round(Math.abs(d) * 10));
+      el.style.opacity = String(Math.max(0.35, 1 - Math.abs(d) * 0.22));
+      if (Math.abs(d) < bestD) { bestD = Math.abs(d); best = k; }
+    });
+    if (best !== current) {
+      current = best;
+      const it = list[best];
+      info.innerHTML = `<b>${esc(it.title)}</b><span>${esc([it.year, typeLabel(it.type), (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '))}</span>
+        <div>${it.myRating ? starsHTML(it.myRating, { readonly: true }) : ''}${it.tmdbRating ? ` <span class="tm">TMDB ${it.tmdbRating.toFixed(1)}</span>` : ''}</div>
+        <small>${best + 1} / ${list.length}</small>`;
+    }
+  };
+  let raf = 0;
+  flow.addEventListener('scroll', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(update); }, { passive: true });
+  window.addEventListener('resize', update, { passive: true });
+  // Un toucher sur une jaquette qui n'est pas au centre la centre d'abord.
+  flow.addEventListener('click', (e) => {
+    const a = e.target.closest('.fl');
+    if (!a) return;
+    const k = items.indexOf(a);
+    if (k !== current) { e.preventDefault(); a.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); }
+  });
+  requestAnimationFrame(update);
 }
 
 let refreshing = false;
@@ -597,6 +706,10 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
 
     ${nextHTML}
 
+    <div class="dsec" id="whereSec" hidden></div>
+    <div class="dsec" id="trailerSec" hidden></div>
+    ${isTv ? '<div class="dsec" id="epSec" hidden></div>' : ''}
+
     <div class="dsec">
       <h3>Synopsis</h3>
       ${it.tagline ? `<p class="tagline">${esc(it.tagline)}</p>` : ''}
@@ -696,6 +809,11 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
     });
   }
 
+  // --- Où regarder, bandes-annonces, épisodes
+  loadWhere(it);
+  loadTrailers(it);
+  if (isTv) loadEpisodes(it);
+
   // --- Recommandations
   recommendations(it.type, it.tmdbId).then((list) => {
     const sec = $('#recoSec');
@@ -704,6 +822,93 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
     if (!items.length) { sec.remove(); return; }
     sec.innerHTML = `<h3>Si vous avez aimé</h3><div class="hscroll">${items.map((r) => remoteCardHTML(r)).join('')}</div>`;
   }).catch(() => $('#recoSec')?.remove());
+}
+
+// ---------- Où regarder (France) : données JustWatch via TMDB ----------
+async function loadWhere(it) {
+  let d;
+  try { d = await tmdb(`/${it.type}/${it.tmdbId}/watch/providers`); } catch { return; }
+  const sec = $('#whereSec');
+  if (!sec) return;
+  const fr = d.results?.FR;
+  const groups = [['flatrate', 'Inclus dans l’abonnement'], ['free', 'Gratuit'], ['ads', 'Gratuit avec pubs'], ['rent', 'Location'], ['buy', 'Achat']];
+  const html = groups.filter(([k]) => fr?.[k]?.length).map(([k, label]) => `
+    <div class="prov-group"><span>${label}</span><div class="provs">${fr[k]
+      .slice().sort((a, b) => (a.display_priority || 0) - (b.display_priority || 0))
+      .map((pv) => `<a class="prov" href="${esc(fr.link || '')}" target="_blank" rel="noopener" title="${esc(pv.provider_name)}">
+        <img src="${img(pv.logo_path, 'w92')}" alt="${esc(pv.provider_name)}" loading="lazy"><small>${esc(pv.provider_name)}</small></a>`).join('')}</div></div>`).join('');
+  sec.hidden = false;
+  sec.innerHTML = `<h3>Où regarder en France</h3>${html || '<p class="muted" style="margin:0">Disponible nulle part en streaming en France pour le moment.</p>'}
+    <p class="hint" style="margin:8px 0 0;font-size:11px">Source : JustWatch via TMDB. Touchez un logo pour voir les offres.</p>`;
+}
+
+// ---------- Bandes-annonces YouTube (VF et VO) ----------
+function bestVideo(list) {
+  const yt = (list || []).filter((v) => v.site === 'YouTube');
+  const score = (v) => (v.type === 'Trailer' ? 4 : v.type === 'Teaser' ? 2 : 0) + (v.official ? 1 : 0) + (v.size >= 1080 ? 0.5 : 0);
+  return yt.sort((a, b) => score(b) - score(a) || (b.published_at || '').localeCompare(a.published_at || ''))[0] || null;
+}
+
+async function loadTrailers(it) {
+  const [fr, en] = await Promise.all([
+    tmdb(`/${it.type}/${it.tmdbId}/videos`, { language: 'fr-FR' }).catch(() => null),
+    tmdb(`/${it.type}/${it.tmdbId}/videos`, { language: 'en-US' }).catch(() => null),
+  ]);
+  const sec = $('#trailerSec');
+  if (!sec) return;
+  const vf = bestVideo(fr?.results), vo = bestVideo(en?.results);
+  const yt = (v) => `https://www.youtube.com/watch?v=${encodeURIComponent(v.key)}`;
+  const search = (s) => `https://www.youtube.com/results?search_query=${encodeURIComponent(`${it.title} ${it.year || ''} ${s}`)}`;
+  const card = (v, label, fallback) => v
+    ? `<a class="trailer" href="${yt(v)}" target="_blank" rel="noopener">
+        <div class="thumb"><img src="https://i.ytimg.com/vi/${encodeURIComponent(v.key)}/mqdefault.jpg" alt="" loading="lazy"><span>▶</span></div>
+        <div><b>${label}</b><small>${esc(v.name)}</small></div></a>`
+    : `<a class="trailer none" href="${fallback}" target="_blank" rel="noopener"><div class="thumb"><span>🔎</span></div>
+        <div><b>${label}</b><small>Pas trouvée : chercher sur YouTube</small></div></a>`;
+  sec.hidden = false;
+  sec.innerHTML = `<h3>Bande-annonce</h3><div class="trailers">
+    ${card(vf, 'Version française', search('bande annonce vf'))}
+    ${card(vo, 'Version originale', search('official trailer'))}</div>`;
+}
+
+// ---------- Séries : saisons et épisodes ----------
+async function loadEpisodes(it) {
+  const sec = $('#epSec');
+  if (!sec || !it.seasons) return;
+  const nums = Array.from({ length: it.seasons }, (_, k) => k + 1);
+  let sel = it.nextEpisode?.season || it.lastEpisode?.season || it.seasons;
+  if (!nums.includes(sel)) sel = it.seasons;
+  sec.hidden = false;
+  sec.innerHTML = `<h3>Épisodes</h3>
+    <div class="row scroll" id="seasonChips" style="margin-bottom:10px">${nums.map((n) => `<button class="chip sbtn" data-n="${n}">Saison ${n}</button>`).join('')}</div>
+    <div id="epList"><div class="spinner"></div></div>`;
+  const show = async (n) => {
+    $$('#seasonChips .sbtn').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === n));
+    const box = $('#epList');
+    box.innerHTML = '<div class="spinner"></div>';
+    let d;
+    try { d = await tmdb(`/tv/${it.tmdbId}/season/${n}`); } catch (e) { box.innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+    if (!$('#epList')) return;
+    const t = today();
+    const eps = d.episodes || [];
+    const aired = eps.filter((e) => e.air_date && e.air_date <= t && e.vote_count);
+    const avg = aired.length ? aired.reduce((s, e) => s + e.vote_average, 0) / aired.length : 0;
+    box.innerHTML = `${avg ? `<p class="hint" style="margin:0 0 8px">Moyenne de la saison : <b style="color:var(--text)">${avg.toFixed(1)}</b> / 10 · ${eps.length} épisodes</p>` : ''}
+      <div class="eps">${eps.map((e) => {
+        const future = !e.air_date || e.air_date > t;
+        const rate = !future && e.vote_count ? `<span class="tm ${e.vote_average >= 8 ? 'hi' : ''}">★ ${e.vote_average.toFixed(1)}</span>` : '';
+        const when = e.air_date ? fmtDate(e.air_date, { day: 'numeric', month: 'short', year: 'numeric' }) : 'Date inconnue';
+        return `<details class="ep ${future ? 'future' : ''}"><summary>
+          <span class="en">${e.episode_number}</span>
+          <span class="et"><b>${esc(e.name || `Épisode ${e.episode_number}`)}</b><small>${when}${future && e.air_date ? ` · ${inDays(daysUntil(e.air_date))}` : ''}${e.runtime ? ` · ${e.runtime} min` : ''}</small></span>
+          ${future ? '<span class="pill">À venir</span>' : rate}</summary>
+          ${e.still_path ? `<img src="${img(e.still_path, 'w300')}" alt="" loading="lazy">` : ''}
+          <p>${esc(e.overview || 'Pas de résumé disponible.')}</p></details>`;
+      }).join('')}</div>`;
+  };
+  $('#seasonChips').onclick = (e) => { const b = e.target.closest('.sbtn'); if (b) show(Number(b.dataset.n)); };
+  show(sel);
+  requestAnimationFrame(() => $(`#seasonChips .sbtn[data-n="${sel}"]`)?.scrollIntoView({ inline: 'center', block: 'nearest' }));
 }
 
 const formatVotes = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace('.', ',')} k votes` : `${n || 0} votes`);
@@ -1296,6 +1501,7 @@ function renderImport(params) {
   }
 
   function paintRows() {
+    if (!$('#impRows')) return;
     $('#impRows').innerHTML = st.rows.map(rowHTML).join('');
     const c = (s) => st.rows.filter((r) => r.state === s).length;
     $('#impSummary').textContent = st.rows.length
