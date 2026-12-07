@@ -87,7 +87,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 
 // Reconnaissance vocale du navigateur (Safari iOS 14.5+, Chrome Android).
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1099,7 +1099,7 @@ function setupSyncPanel() {
     if (serverOn === false) {
       box.innerHTML = `<p>La synchronisation n’est pas encore activée sur Vercel. Pour l’activer (gratuit, une seule fois) :</p>
         <ol><li>Sur vercel.com, ouvrez le projet <b>mymovies</b>, onglet <b>Storage</b>.</li>
-        <li>Choisissez <b>Upstash › Redis</b> (offre gratuite), créez la base et reliez-la au projet.</li>
+        <li>Choisissez <b>Redis</b> (offre gratuite), créez la base et reliez-la au projet.</li>
         <li>Revenez ici et touchez « Mettre à jour l’appli ».</li></ol>`;
       return;
     }

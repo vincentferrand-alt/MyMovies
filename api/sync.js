@@ -1,12 +1,12 @@
-// Synchronisation entre appareils via Upstash Redis (intégration Vercel).
+// Synchronisation entre appareils via une base Redis (Vercel Redis ou Upstash).
 // Chaque titre est stocké dans un hash Redis « mm:sync:<empreinte du code> ».
 // Le code de synchro choisi par l'utilisateur n'est jamais envoyé : seulement
 // son empreinte SHA-256, calculée dans le navigateur.
 
-// Accepte n'importe quel préfixe choisi lors de l'installation de l'intégration
-// (KV_, STORAGE_, UPSTASH_…) : on cherche une paire *_REST_API_URL / *_REST_API_TOKEN
-// ou *_REDIS_REST_URL / *_REDIS_REST_TOKEN.
-function findCreds() {
+// Deux types de bases acceptées, quel que soit le préfixe choisi sur Vercel :
+// 1) Upstash (API REST) : paire *_REST_API_URL / *_REST_API_TOKEN ou *_REDIS_REST_URL / *_REDIS_REST_TOKEN
+// 2) Redis classique (Vercel Redis, Redis Cloud…) : une variable dont la valeur commence par redis:// ou rediss://
+function findRest() {
   const env = process.env;
   for (const k of Object.keys(env).sort()) {
     let m = k.match(/^(.*)REST_API_URL$/);
@@ -14,14 +14,22 @@ function findCreds() {
     m = k.match(/^(.*)REDIS_REST_URL$/);
     if (m && env[m[1] + 'REDIS_REST_TOKEN']) return [env[k], env[m[1] + 'REDIS_REST_TOKEN']];
   }
-  return [null, null];
+  return null;
 }
-const [URL_, TOKEN] = findCreds();
+function findRedisUrl() {
+  const env = process.env;
+  const keys = Object.keys(env).sort((a, b) => (b === 'REDIS_URL') - (a === 'REDIS_URL'));
+  for (const k of keys) if (/^rediss?:\/\//.test(env[k] || '')) return env[k];
+  return null;
+}
 
-async function redis(commands) {
-  const r = await fetch(`${URL_}/pipeline`, {
+const REST = findRest();
+const REDIS_URL = REST ? null : findRedisUrl();
+
+async function rest(commands) {
+  const r = await fetch(`${REST[0]}/pipeline`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${REST[1]}`, 'content-type': 'application/json' },
     body: JSON.stringify(commands),
   });
   if (!r.ok) throw new Error(`Redis ${r.status}`);
@@ -30,9 +38,39 @@ async function redis(commands) {
   return out.map((x) => x.result);
 }
 
+let clientP = null;
+function tcp() {
+  if (!clientP) {
+    clientP = import('redis').then(({ createClient }) => {
+      const c = createClient({ url: REDIS_URL, socket: { connectTimeout: 8000 } });
+      c.on('error', () => {});
+      return c.connect().then(() => c);
+    }).catch((e) => { clientP = null; throw e; });
+  }
+  return clientP;
+}
+
+// Petite interface commune aux deux types de bases.
+const store = {
+  async hmget(key, fields) {
+    if (REST) return (await rest([['HMGET', key, ...fields]]))[0];
+    return (await tcp()).hmGet(key, fields);
+  },
+  async hset(key, flat) {
+    if (REST) return rest([['HSET', key, ...flat]]);
+    const obj = {};
+    for (let i = 0; i < flat.length; i += 2) obj[flat[i]] = flat[i + 1];
+    return (await tcp()).hSet(key, obj);
+  },
+  async hvals(key) {
+    if (REST) { const flat = (await rest([['HGETALL', key]]))[0] || []; return flat.filter((_, i) => i % 2 === 1); }
+    return Object.values(await (await tcp()).hGetAll(key));
+  },
+};
+
 export default async function handler(req, res) {
   res.setHeader('cache-control', 'no-store');
-  if (!URL_ || !TOKEN) { res.status(200).json({ enabled: false }); return; }
+  if (!REST && !REDIS_URL) { res.status(200).json({ enabled: false }); return; }
   if (req.method === 'GET') { res.status(200).json({ enabled: true }); return; }
   if (req.method !== 'POST') { res.status(405).json({ error: 'Méthode non autorisée' }); return; }
 
@@ -46,18 +84,17 @@ export default async function handler(req, res) {
   try {
     if (changes.length) {
       // On ne garde que les versions plus récentes que celles déjà stockées.
-      const [current] = await redis([['HMGET', hkey, ...changes.map((c) => c.id)]]);
+      const current = await store.hmget(hkey, changes.map((c) => c.id));
       const toWrite = [];
       changes.forEach((c, i) => {
         let old = null;
         try { old = current[i] ? JSON.parse(current[i]) : null; } catch {}
         if (!old || (c.updatedAt || 0) > (old.updatedAt || 0)) toWrite.push(c.id, JSON.stringify(c));
       });
-      if (toWrite.length) await redis([['HSET', hkey, ...toWrite]]);
+      if (toWrite.length) await store.hset(hkey, toWrite);
     }
-    const [flat] = await redis([['HGETALL', hkey]]);
     const items = [];
-    for (let i = 1; i < (flat || []).length; i += 2) { try { items.push(JSON.parse(flat[i])); } catch {} }
+    for (const v of await store.hvals(hkey)) { try { items.push(JSON.parse(v)); } catch {} }
     res.status(200).json({ enabled: true, items, serverTime: Date.now() });
   } catch (e) {
     res.status(502).json({ error: 'Base de synchro injoignable : ' + e.message });
