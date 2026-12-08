@@ -77,6 +77,7 @@ export async function details(type, id) {
     out.runtime = d.runtime || null;
     const dirs = crew.filter((c) => c.job === 'Director');
     out.directors = dedupe(dirs.map(pick));
+    out.collection = d.belongs_to_collection ? { id: d.belongs_to_collection.id, name: d.belongs_to_collection.name } : null;
     out.writers = dedupe(crew.filter((c) => c.job === 'Screenplay' || c.job === 'Writer').map(pick)).slice(0, 4);
   } else {
     out.seasons = d.number_of_seasons || null;

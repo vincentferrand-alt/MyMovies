@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { img, search, details, recommendations, person, omdb, tmdb, tmdbList, genreNames, moreInfo } from './tmdb.js';
+import { img, search, details, recommendations, person, omdb, tmdb, tmdbList, genreNames, moreInfo, fromList } from './tmdb.js';
 
 // ======================================================================
 // Outils
@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -225,7 +225,7 @@ function route() {
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
   $('#backBtn').hidden = isTab;
   $('#settingsBtn').hidden = !isTab;
-  $('#addBtn').hidden = name === 'reglages' || name === 'import';
+  $('#addBtn').hidden = ['reglages', 'import', 'lot'].includes(name);
   $('#pageTitle').textContent = TABS[name] || '';
   window.scrollTo(0, 0);
   view.innerHTML = '';
@@ -242,6 +242,7 @@ function route() {
     case 'reglages': return renderSettings();
     case 'import': return renderImport(params);
     case 'ce-soir': return renderTonight();
+    case 'lot': return renderLot(params);
     default: location.hash = '#/vu';
   }
 }
@@ -308,7 +309,7 @@ function renderList(status) {
         </div>
       </div>
     </div>
-    ${status === 'towatch' ? '<a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a>' : ''}
+    ${status === 'towatch' ? '<div class="quick-row"><a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a><a class="tonight-btn alt" href="#/lot">➕ Ajout rapide</a></div>' : ''}
     <div class="lib" id="lib">
       <div class="aside-backdrop" id="asideBd"></div>
       <aside class="aside" id="aside">
@@ -800,6 +801,155 @@ function bindPlatformsPanel() {
   };
 }
 
+
+// ======================================================================
+// Ajout rapide : tous les films d'un réalisateur, d'une saga ou de Marvel
+// ======================================================================
+const LOT_PRESETS = {
+  nolan: { person: 525, label: 'Films de Christopher Nolan' },
+  marvel: { company: 420, label: 'Univers Marvel (films Marvel Studios)' },
+};
+
+async function loadLot(params) {
+  const preset = LOT_PRESETS[params.get('preset')] || {};
+  const personId = Number(params.get('person') || preset.person || 0);
+  const collection = Number(params.get('collection') || 0);
+  const company = Number(params.get('company') || preset.company || 0);
+  if (personId) {
+    const p = await person(personId);
+    const g = p.groups.find((x) => x.key === 'directing') || p.groups.find((x) => x.key === p.groups[0]?.key);
+    return { title: preset.label || `Films de ${p.name}`, items: (g?.items || []).filter((w) => w.type === 'movie') };
+  }
+  if (collection) {
+    const c = await tmdb(`/collection/${collection}`);
+    return { title: `Saga : ${c.name}`, items: (c.parts || []).map((r) => fromList(r, 'movie')) };
+  }
+  if (company) {
+    const list = await tmdbList('/discover/movie', { with_companies: String(company), sort_by: 'primary_release_date.asc' }, 'movie', 3);
+    return { title: preset.label || params.get('name') || 'Films', items: list };
+  }
+  return null;
+}
+
+async function renderLot(params) {
+  $('#pageTitle').textContent = 'Ajout rapide';
+  if (![...params.keys()].length) {
+    view.innerHTML = `
+      <p class="hint" style="margin-top:0">Ajoutez d’un coup tous les films d’un réalisateur ou d’une saga à votre liste « À voir ». Vous cochez ce que vous voulez avant l’ajout.</p>
+      <div class="lot-presets">
+        <a class="tonight-btn" href="#/lot?preset=nolan">🎬 Tous les films de Christopher Nolan</a>
+        <a class="tonight-btn" href="#/lot?preset=marvel">🦸 Tous les films Marvel (MCU)</a>
+      </div>
+      <p class="hint">Autres idées : sur la fiche d’un film, le bouton « Toute la saga » ; sur la page d’un réalisateur, « Ajouter ses films ».</p>`;
+    return;
+  }
+  view.innerHTML = '<div class="spinner"></div>';
+  let lot;
+  try { lot = await loadLot(params); }
+  catch (e) { view.innerHTML = `<div class="error">Liste indisponible : ${esc(e.message)}</div>`; return; }
+  if (currentRoute !== 'lot') return;
+  if (!lot?.items.length) { view.innerHTML = emptyHTML('🎞️', 'Aucun film trouvé', ''); return; }
+  const items = lot.items.slice().sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+  setNav(items);
+  const t = today();
+  view.innerHTML = `
+    <h2 class="lot-title">${esc(lot.title)}</h2>
+    <div class="row" style="justify-content:space-between;margin:4px 0 10px">
+      <span class="muted" id="lotCount"></span>
+      <span><button class="textbtn" id="lotAll">Tout cocher</button> · <button class="textbtn" id="lotNone">Aucun</button></span>
+    </div>
+    <div class="lot-rows">${items.map((w, k) => {
+      const inBase = db.get(db.keyOf(w.type, w.tmdbId));
+      return `<label class="lot-row ${inBase ? 'done' : ''}">
+        <input type="checkbox" data-k="${k}" ${inBase ? 'disabled' : 'checked'}>
+        ${posterHTML(w.poster, w.title, 'w92')}
+        <div><b>${esc(w.title)}</b><span>${esc(w.year || 'Date inconnue')}${w.date > t ? ' · à venir' : ''}${w.role ? ` · ${esc(w.role)}` : ''}</span></div>
+        ${inBase ? `<em>${inBase.status === 'seen' ? '✓ Vu' : 'À voir'}</em>` : `<a class="lot-open" href="#/fiche/${w.type}/${w.tmdbId}" aria-label="Voir la fiche">›</a>`}
+      </label>`;
+    }).join('')}</div>
+    <div class="lot-bar"><button class="btn block" id="lotAdd"></button></div>`;
+  const boxes = $$('.lot-rows input:not([disabled])');
+  const count = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    $('#lotAdd').textContent = n ? `Ajouter ${n} film${n > 1 ? 's' : ''} à « À voir »` : 'Cochez des films';
+    $('#lotAdd').disabled = !n;
+    const have = items.length - boxes.length;
+    $('#lotCount').textContent = `${items.length} films${have ? ` · ${have} déjà dans ma base` : ''}`;
+  };
+  boxes.forEach((b) => b.addEventListener('change', count));
+  $('#lotAll').onclick = () => { boxes.forEach((b) => (b.checked = true)); count(); };
+  $('#lotNone').onclick = () => { boxes.forEach((b) => (b.checked = false)); count(); };
+  count();
+  $('#lotAdd').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const chosen = boxes.filter((b) => b.checked).map((b) => items[Number(b.dataset.k)]);
+    btn.disabled = true;
+    let done = 0, failed = 0;
+    await pool(chosen, 3, async (w) => {
+      try { await addTitle(w.type, w.tmdbId, { status: 'towatch' }); } catch { failed++; }
+      done++; btn.textContent = `Ajout… ${done} / ${chosen.length}`;
+    });
+    toast(`${chosen.length - failed} film${chosen.length - failed > 1 ? 's' : ''} ajouté${chosen.length - failed > 1 ? 's' : ''} à « À voir »${failed ? ` (${failed} échec${failed > 1 ? 's' : ''})` : ''}`);
+    if (currentRoute === 'lot') renderLot(params);
+  };
+}
+
+// ======================================================================
+// Notifications : nouvel épisode d'une série suivie
+// ======================================================================
+const b64ToBytes = (s) => { const p = '='.repeat((4 - (s.length % 4)) % 4); const raw = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); };
+
+async function pushState() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return { supported: false };
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  return { supported: true, reg, sub, permission: Notification.permission };
+}
+
+async function paintNotifPanel() {
+  const box = $('#notifBox');
+  if (!box) return;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let st;
+  try { st = await pushState(); } catch { st = { supported: false }; }
+  if (!st.supported) {
+    box.innerHTML = `<p style="margin:0">${isIOS && !standalone ? 'Sur iPhone et iPad, les notifications ne marchent que dans l’appli installée sur l’écran d’accueil : ouvrez MyMovies depuis son icône, puis revenez ici.' : 'Cet appareil ou ce navigateur ne gère pas les notifications.'}</p>`;
+    return;
+  }
+  if (!sync.key) { box.innerHTML = '<p style="margin:0">Activez d’abord la synchronisation ci-dessus : c’est elle qui permet de savoir quelles séries vous suivez.</p>'; return; }
+  if (st.permission === 'denied') { box.innerHTML = '<p style="margin:0">Les notifications sont bloquées pour MyMovies. Autorisez-les dans les réglages du téléphone (Notifications › MyMovies), puis revenez ici.</p>'; return; }
+  box.innerHTML = st.sub
+    ? `<p style="margin:0 0 10px">✅ Activées sur cet appareil. Chaque matin vers 7 h, vous êtes prévenu si une de vos séries a un nouvel épisode le jour même.</p>
+       <div class="actions"><button class="btn ghost" id="notifTest">Envoyer un test</button><button class="btn ghost" id="notifOff">Désactiver</button></div>`
+    : `<p style="margin:0 0 10px">Recevez une notification le matin quand une série de votre base a un nouvel épisode ce jour-là.</p>
+       <button class="btn block" id="notifOn">Activer les notifications</button>`;
+  const api = (body) => fetch('/api/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`); return j; });
+  $('#notifOn') && ($('#notifOn').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') throw new Error('Autorisation refusée');
+      const info = await fetch('/api/push').then((r) => r.json());
+      if (!info.enabled) throw new Error('Base de synchro absente');
+      const sub = await st.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(info.publicKey) });
+      await api({ op: 'subscribe', key: sync.key, subscription: sub.toJSON() });
+      toast('Notifications activées');
+    } catch (err) { toast('Échec : ' + err.message); }
+    paintNotifPanel();
+  });
+  $('#notifTest') && ($('#notifTest').onclick = async () => {
+    try { await api({ op: 'test', endpoint: st.sub.endpoint }); toast('Notification de test envoyée'); }
+    catch (err) { toast('Échec : ' + err.message); }
+  });
+  $('#notifOff') && ($('#notifOff').onclick = async () => {
+    try { await api({ op: 'unsubscribe', endpoint: st.sub.endpoint }); } catch {}
+    await st.sub.unsubscribe().catch(() => {});
+    toast('Notifications désactivées');
+    paintNotifPanel();
+  });
+}
+
 let refreshing = false;
 async function backgroundRefresh(list) {
   if (refreshing || !navigator.onLine) return;
@@ -1104,6 +1254,8 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
 
     ${isTv && it.networks?.length ? `<div class="dsec"><h3>Diffusion</h3><p style="margin:0">${esc(it.networks.join(', '))}</p></div>` : ''}
 
+    ${it.collection ? `<div class="dsec"><h3>Saga</h3><a class="btn ghost block" href="#/lot?collection=${it.collection.id}">🎞️ ${esc(it.collection.name)} : voir et ajouter toute la saga</a></div>` : ''}
+
     <div class="dsec" id="recoSec"><h3>Si vous avez aimé</h3><div class="spinner"></div></div>
 
     <div class="dsec actions" style="margin-top:28px">
@@ -1342,7 +1494,9 @@ async function renderPerson(pid) {
     view.querySelector('.phead').outerHTML = head(p);
     const bio = p.bio ? `<details class="mt"><summary>Biographie</summary><p class="bio mt">${esc(p.bio)}</p></details>` : '';
     const card = (w) => remoteCardHTML(w, w.role ? `<div class="why">${esc(w.role)}</div>` : '');
-    $('#filmo').innerHTML = bio + `<h3 class="sect">Filmographie par métier</h3>` + p.groups.map((g) => `
+    const canLot = p.groups.some((g) => g.key === 'directing' && g.items.some((w) => w.type === 'movie'));
+    $('#filmo').innerHTML = bio + (canLot ? `<a class="btn ghost block mt" href="#/lot?person=${pid}">➕ Ajouter ses films à « À voir »</a>` : '')
+      + `<h3 class="sect">Filmographie par métier</h3>` + p.groups.map((g) => `
       <details class="theme pgroup" ${g.key === 'self' ? '' : 'open'}>
         <summary class="sect theme-h">${esc(g.label)} <span>${g.items.length}</span></summary>
         <div class="grid">${g.items.map(card).join('')}</div>
@@ -1578,6 +1732,11 @@ async function renderSettings() {
     <div class="panel">
       <h3>Synchronisation entre appareils</h3>
       <div id="syncBox"><div class="spinner"></div></div>
+    </div>
+
+    <div class="panel">
+      <h3>Notifications</h3>
+      <div id="notifBox"><div class="spinner"></div></div>
     </div>
 
     ${platformsPanelHTML()}
@@ -1817,6 +1976,9 @@ function setupSyncPanel() {
   };
   paintSyncPanel();
   fetch('/api/sync').then((r) => r.json()).then((d) => { serverOn = !!d.enabled; paintSyncPanel(); }).catch(() => {});
+  const paintBoth = paintSyncPanel;
+  paintSyncPanel = () => { paintBoth(); paintNotifPanel(); };
+  paintNotifPanel();
 }
 
 // ======================================================================
