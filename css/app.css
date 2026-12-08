@@ -476,3 +476,20 @@ details.theme:not([open]) > summary { padding-bottom: 6px; border-bottom: 1px so
 .tonight span { display: block; font-size: 13px; color: var(--muted); }
 .tonight .tm { display: inline-block; margin-top: 6px; color: var(--accent); }
 .tonight .where { margin-top: 8px; font-size: 13px; font-weight: 600; }
+
+/* ---- Lot 4 : ajout rapide ---- */
+.quick-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.quick-row .tonight-btn { margin-bottom: 12px; }
+.tonight-btn.alt { background: var(--card); }
+.lot-presets { display: grid; gap: 4px; }
+.lot-title { margin: 0 0 4px; font-size: 20px; }
+.lot-rows { display: grid; gap: 6px; padding-bottom: 80px; }
+.lot-row { display: grid; grid-template-columns: 26px 46px minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+.lot-row input { width: 22px; height: 22px; accent-color: var(--accent); }
+.lot-row .poster { width: 46px; border-radius: 6px; overflow: hidden; }
+.lot-row b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lot-row span { font-size: 12px; color: var(--muted); }
+.lot-row em { font-style: normal; font-size: 12px; color: var(--accent); }
+.lot-row.done { opacity: .6; }
+.lot-open { font-size: 26px; color: var(--muted); text-decoration: none; padding: 0 6px; }
+.lot-bar { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 76px); z-index: 5; }

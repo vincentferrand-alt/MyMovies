@@ -1,6 +1,6 @@
 // Service worker : l'appli s'ouvre même hors connexion, et les affiches
 // déjà vues restent en cache.
-const VERSION = 'mymovies-v1.7.0';
+const VERSION = 'mymovies-v1.8.0';
 const SHELL = [
   '/', '/index.html', '/css/app.css', '/js/app.js', '/js/db.js', '/js/tmdb.js',
   '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png',
@@ -65,3 +65,20 @@ async function trim(cache) {
   const keys = await cache.keys();
   if (keys.length > IMG_MAX) for (const k of keys.slice(0, keys.length - IMG_MAX)) await cache.delete(k);
 }
+
+// Notifications (nouvel épisode d'une série suivie)
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'MyMovies', {
+    body: d.body || '', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png', data: { url: d.url || '/' }, tag: 'mymovies-episodes',
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = e.notification.data?.url || '/';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) if ('focus' in c) { c.navigate(url).catch(() => {}); return c.focus(); }
+    return self.clients.openWindow(url);
+  }));
+});
