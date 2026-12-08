@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -210,7 +210,7 @@ const isStale = (it) => !it.refreshedAt || Date.now() - it.refreshedAt > STALE[i
 // ======================================================================
 // Routeur
 // ======================================================================
-const TABS = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'Suggestions pour moi' };
+const TABS = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'Suggestions pour moi', bonus: 'Bonus' };
 let currentRoute = '';
 let navDepth = 0;
 
@@ -243,6 +243,7 @@ function route() {
     case 'import': return renderImport(params);
     case 'ce-soir': return renderTonight();
     case 'lot': return renderLot(params);
+    case 'bonus': return renderBonus(params);
     default: location.hash = '#/vu';
   }
 }
@@ -726,11 +727,11 @@ const platformMatches = (names, mine) => PLATFORMS.filter(([id, , re]) => mine.h
 const DURATIONS = [['', 'Peu importe'], ['105', 'Moins de 1 h 45'], ['135', 'Moins de 2 h 15'], ['ep', 'Un épisode']];
 let tonightSeed = Math.random();
 
-async function renderTonight() {
-  $('#pageTitle').textContent = 'Ce soir';
+async function renderTonight(host = view) {
+  if (host === view) $('#pageTitle').textContent = 'Ce soir';
   const p = listPrefs('tonight');
   const mine = myPlatforms();
-  view.innerHTML = `
+  host.innerHTML = `
     <p class="hint" style="margin-top:0">Trois idées piochées dans votre liste « À voir ».</p>
     <h4 class="opt-h">Temps disponible</h4>
     <div class="opts" id="tnDur">${DURATIONS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
@@ -742,10 +743,10 @@ async function renderTonight() {
     <div id="tnList" class="mt"><div class="spinner"></div></div>
     <button class="btn block mt" id="tnMore">🎲 Trois autres idées</button>`;
   $$('#tnDur button').forEach((b) => b.classList.toggle('on', b.dataset.v === (p.dur || '')));
-  $('#tnDur').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.dur = b.dataset.v; savePrefs(); renderTonight(); } };
-  $('#tnKids').onclick = () => { p.kids = !p.kids; savePrefs(); renderTonight(); };
-  $('#tnMine').onclick = () => { p.mine = !p.mine; savePrefs(); renderTonight(); };
-  $('#tnMore').onclick = () => { tonightSeed = Math.random(); renderTonight(); };
+  $('#tnDur').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.dur = b.dataset.v; savePrefs(); renderTonight(host); } };
+  $('#tnKids').onclick = () => { p.kids = !p.kids; savePrefs(); renderTonight(host); };
+  $('#tnMine').onclick = () => { p.mine = !p.mine; savePrefs(); renderTonight(host); };
+  $('#tnMore').onclick = () => { tonightSeed = Math.random(); renderTonight(host); };
 
   const kidsTheme = THEMES.find((t) => t.id === 'kids');
   let list = db.all().filter((i) => i.status === 'towatch');
@@ -764,7 +765,7 @@ async function renderTonight() {
     if (p.mine && mine.size && !on.length) continue;
     picks.push({ it, on, names });
   }
-  if (currentRoute !== 'ce-soir') return;
+  if (!host.isConnected) return;
   setNav(picks.map((x) => x.it));
   const box = $('#tnList');
   if (!picks.length) {
@@ -831,10 +832,10 @@ async function loadLot(params) {
   return null;
 }
 
-async function renderLot(params) {
-  $('#pageTitle').textContent = 'Ajout rapide';
+async function renderLot(params, host = view) {
+  if (host === view) $('#pageTitle').textContent = 'Ajout rapide';
   if (![...params.keys()].length) {
-    view.innerHTML = `
+    host.innerHTML = `
       <p class="hint" style="margin-top:0">Ajoutez d’un coup tous les films d’un réalisateur ou d’une saga à votre liste « À voir ». Vous cochez ce que vous voulez avant l’ajout.</p>
       <div class="lot-presets">
         <a class="tonight-btn" href="#/lot?preset=nolan">🎬 Tous les films de Christopher Nolan</a>
@@ -843,16 +844,16 @@ async function renderLot(params) {
       <p class="hint">Autres idées : sur la fiche d’un film, le bouton « Toute la saga » ; sur la page d’un réalisateur, « Ajouter ses films ».</p>`;
     return;
   }
-  view.innerHTML = '<div class="spinner"></div>';
+  host.innerHTML = '<div class="spinner"></div>';
   let lot;
   try { lot = await loadLot(params); }
-  catch (e) { view.innerHTML = `<div class="error">Liste indisponible : ${esc(e.message)}</div>`; return; }
-  if (currentRoute !== 'lot') return;
-  if (!lot?.items.length) { view.innerHTML = emptyHTML('🎞️', 'Aucun film trouvé', ''); return; }
+  catch (e) { host.innerHTML = `<div class="error">Liste indisponible : ${esc(e.message)}</div>`; return; }
+  if (!host.isConnected) return;
+  if (!lot?.items.length) { host.innerHTML = emptyHTML('🎞️', 'Aucun film trouvé', ''); return; }
   const items = lot.items.slice().sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
   setNav(items);
   const t = today();
-  view.innerHTML = `
+  host.innerHTML = `
     <h2 class="lot-title">${esc(lot.title)}</h2>
     <div class="row" style="justify-content:space-between;margin:4px 0 10px">
       <span class="muted" id="lotCount"></span>
@@ -890,7 +891,7 @@ async function renderLot(params) {
       done++; btn.textContent = `Ajout… ${done} / ${chosen.length}`;
     });
     toast(`${chosen.length - failed} film${chosen.length - failed > 1 ? 's' : ''} ajouté${chosen.length - failed > 1 ? 's' : ''} à « À voir »${failed ? ` (${failed} échec${failed > 1 ? 's' : ''})` : ''}`);
-    if (currentRoute === 'lot') renderLot(params);
+    if (host.isConnected) renderLot(params, host);
   };
 }
 
@@ -948,6 +949,121 @@ async function paintNotifPanel() {
     toast('Notifications désactivées');
     paintNotifPanel();
   });
+}
+
+
+// ======================================================================
+// Onglet « Bonus » : Sagas, Ajout rapide, Ce soir
+// ======================================================================
+const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['lot', '➕ Ajout rapide'], ['soir', '🌙 Ce soir']];
+
+function renderBonus(params) {
+  const p = listPrefs('bonus');
+  const s = params.get('s');
+  if (s && BONUS_TABS.some(([v]) => v === s)) p.tab = s;
+  p.tab ||= 'sagas';
+  view.innerHTML = `
+    <div class="seg big" id="bonusTabs" style="margin-bottom:14px">${BONUS_TABS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
+    <div id="bonusBody"></div>`;
+  $$('#bonusTabs button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.tab));
+  const go = (v) => { p.tab = v; savePrefs(); renderBonus(new URLSearchParams()); };
+  $('#bonusTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.v); };
+  swipeTabs(BONUS_TABS.map(([v]) => v), () => p.tab, go);
+  const body = $('#bonusBody');
+  if (p.tab === 'lot') return renderLot(new URLSearchParams(), body);
+  if (p.tab === 'soir') return renderTonight(body);
+  return renderSagas(body);
+}
+
+// Ordre chronologique de l'histoire (univers Marvel au cinéma), identifiants TMDB.
+// Un film absent de cette liste (nouvelle sortie) se range à la fin, par date.
+const MCU_CHRONO = [1771, 299537, 1726, 10138, 1724, 10195, 24428, 76338, 68721, 100402, 118340, 283995, 99861, 102899,
+  271110, 497698, 284054, 315635, 284052, 284053, 363088, 299536, 299534, 429617, 566525, 524434, 634649, 453395,
+  616037, 505642, 640146, 447365, 609681, 533535, 822119, 986056, 617126];
+
+let sagaBusy = false;
+const sagaTried = new Set();
+async function ensureCollections(done) {
+  if (sagaBusy || !navigator.onLine) return;
+  const missing = db.all().filter((i) => i.type === 'movie' && i.collection === undefined && !sagaTried.has(i.id));
+  missing.forEach((i) => sagaTried.add(i.id));
+  if (!missing.length) return;
+  sagaBusy = true;
+  try { await pool(missing, 3, refreshItem); } finally { sagaBusy = false; }
+  done?.();
+}
+
+async function loadSagas() {
+  const sagas = [];
+  // Marvel : films Marvel Studios (sans les courts-métrages), même si aucun n'est encore dans la base
+  try {
+    const list = await tmdbList('/discover/movie', { with_companies: '420', sort_by: 'primary_release_date.asc' }, 'movie', 3);
+    const items = list.filter((w) => MCU_CHRONO.includes(w.tmdbId) || (w.date || '') > '2025-06-01');
+    if (items.length) sagas.push({ id: 'mcu', name: 'Univers Marvel', items, chrono: true, lot: '#/lot?preset=marvel' });
+  } catch {}
+  // Sagas (collections TMDB) des films de ma base
+  const ids = new Map();
+  for (const i of db.all()) if (i.collection?.id) ids.set(i.collection.id, i.collection.name);
+  const cols = await pool([...ids.keys()], 3, (id) => tmdb(`/collection/${id}`));
+  cols.forEach((c, k) => {
+    if (!c?.parts?.length) return;
+    const items = c.parts.map((r) => fromList(r, 'movie')).filter((w) => w.title);
+    if (items.length > 1) sagas.push({ id: String([...ids.keys()][k]), name: c.name || [...ids.values()][k], items, lot: `#/lot?collection=${[...ids.keys()][k]}` });
+  });
+  return sagas;
+}
+
+async function renderSagas(host) {
+  const p = listPrefs('sagas');
+  host.innerHTML = '<p class="hint" style="margin-top:0">Les sagas de votre base, avec votre progression et le prochain film à voir.</p><div id="sagaList"><div class="spinner"></div></div>';
+  let sagas;
+  try { sagas = await loadSagas(); }
+  catch (e) { host.innerHTML = `<div class="error">Sagas indisponibles : ${esc(e.message)}</div>`; return; }
+  if (!host.isConnected) return;
+  const box = $('#sagaList', host);
+  if (!sagas.length) { box.innerHTML = emptyHTML('🎞️', 'Pas encore de saga', 'Ajoutez un film qui fait partie d’une saga (Star Wars, Harry Potter, Batman…) : elle apparaîtra ici.'); }
+  else {
+    const t = today();
+    const stat = (s) => {
+      const st = s.items.map((w) => db.get(db.keyOf(w.type, w.tmdbId))?.status || '');
+      return { seen: st.filter((x) => x === 'seen').length, towatch: st.filter((x) => x === 'towatch').length };
+    };
+    // Sagas commencées d'abord, puis Marvel, puis les autres
+    sagas.sort((a, b) => (stat(b).seen > 0) - (stat(a).seen > 0) || (b.id === 'mcu') - (a.id === 'mcu'));
+    box.innerHTML = themeToolsHTML() + sagas.map((s) => {
+      const chrono = s.chrono && p.order === 'chrono';
+      const items = s.items.slice().sort(chrono
+        ? (a, b) => ((MCU_CHRONO.indexOf(a.tmdbId) + 1 || 999) - (MCU_CHRONO.indexOf(b.tmdbId) + 1 || 999)) || (a.date || '').localeCompare(b.date || '')
+        : (a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+      const { seen, towatch } = stat(s);
+      const released = items.filter((w) => w.date && w.date <= t).length;
+      const next = items.find((w) => w.date && w.date <= t && db.get(db.keyOf(w.type, w.tmdbId))?.status !== 'seen');
+      const missing = items.filter((w) => !db.has(db.keyOf(w.type, w.tmdbId))).length;
+      const pct = released ? Math.round((seen / released) * 100) : 0;
+      const card = (w, k) => remoteCardHTML(w, `<div class="why">${k + 1}. ${w.date > t ? `Sortie ${fmtDate(w.date, { day: 'numeric', month: 'short', year: 'numeric' })}` : esc(w.year || '')}</div>`)
+        .replace('class="card"', `class="card${next && w.tmdbId === next.tmdbId ? ' next-up' : ''}"`);
+      return `<details class="theme saga" data-theme="saga-${s.id}" ${themeClosed.has('saga-' + s.id) ? '' : 'open'}>
+        <summary class="sect theme-h">${esc(s.name)} <span>${seen} / ${released} vus</span></summary>
+        <div class="saga-bar"><i style="width:${pct}%"></i></div>
+        <div class="saga-info">
+          ${next ? `<a class="chip" href="#/fiche/${next.type}/${next.tmdbId}">▶ Prochain : ${esc(next.title)}</a>` : seen ? '<span class="chip">🏆 Saga terminée</span>' : ''}
+          ${s.chrono ? `<span class="seg small saga-order"><button data-order="release" class="${chrono ? '' : 'on'}">Sortie</button><button data-order="chrono" class="${chrono ? 'on' : ''}">Chronologique</button></span>` : ''}
+          ${towatch ? `<span class="muted">${towatch} à voir</span>` : ''}
+          ${missing ? `<a class="textbtn" href="${s.lot}">+ ${missing} à ajouter</a>` : ''}
+        </div>
+        <div class="hscroll">${items.map(card).join('')}</div>
+      </details>`;
+    }).join('') + '<p class="source">Sagas : collections TMDB. Ordre chronologique Marvel : films seulement, séries non incluses.</p>';
+    setNav(sagas.flatMap((s) => s.items));
+    box.onclick = (e) => {
+      const b = e.target.closest('[data-order]');
+      if (!b) return;
+      e.preventDefault();
+      p.order = b.dataset.order; savePrefs(); renderSagas(host);
+    };
+  }
+  // Les titres ajoutés avant la v1.8 ne savent pas encore à quelle saga ils appartiennent.
+  ensureCollections(() => { if (host.isConnected) renderSagas(host); });
 }
 
 let refreshing = false;
