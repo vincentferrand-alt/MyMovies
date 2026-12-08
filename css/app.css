@@ -55,7 +55,7 @@ img { display: block; }
 /* ---------- Barre d'onglets ---------- */
 .tabbar {
   position: fixed; inset: auto 0 0 0; z-index: 20;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   height: calc(var(--tabbar-h) + var(--safe-bottom)); padding-bottom: var(--safe-bottom);
   background: rgba(14, 15, 19, 0.92);
   backdrop-filter: saturate(160%) blur(18px); -webkit-backdrop-filter: saturate(160%) blur(18px);
@@ -493,3 +493,12 @@ details.theme:not([open]) > summary { padding-bottom: 6px; border-bottom: 1px so
 .lot-row.done { opacity: .6; }
 .lot-open { font-size: 26px; color: var(--muted); text-decoration: none; padding: 0 6px; }
 .lot-bar { position: sticky; bottom: calc(env(safe-area-inset-bottom) + 76px); z-index: 5; }
+
+/* ---- Onglet Bonus : sagas ---- */
+#bonusTabs button { font-size: 14px; padding-left: 4px; padding-right: 4px; }
+.saga-bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 2px 0 10px; }
+.saga-bar i { display: block; height: 100%; background: var(--accent); }
+.saga-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; font-size: 13px; }
+.saga-info .chip { font-size: 13px; padding: 5px 10px; color: var(--text); }
+.seg.small button { font-size: 12px; padding: 4px 10px; }
+.card.next-up .poster { outline: 2px solid var(--accent); outline-offset: 2px; }
