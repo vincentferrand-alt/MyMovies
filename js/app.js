@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -419,7 +419,12 @@ function renderList(status) {
     else if (p.view === 'flow') renderFlow(wrap, list);
     else wrap.innerHTML = `<div class="grid">${list.map(cardHTML).join('')}</div>`;
   };
-  updateGrid = paint;
+  // Ré-affichage après une synchro ou une actualisation : on garde la jaquette sélectionnée au clavier.
+  updateGrid = () => {
+    const fh = document.activeElement?.closest?.('#gridWrap a')?.getAttribute('href');
+    paint();
+    if (fh) $$('#gridWrap a').find((a) => a.getAttribute('href') === fh)?.focus({ preventScroll: true });
+  };
   swipeTabs(['all', 'movie', 'tv'], () => p.type || 'all', (v) => { p.type = v; paint(); });
 
   q.addEventListener('input', debounce(() => { p.q = q.value; qClear.hidden = !q.value; paint(); }, 120));
@@ -955,7 +960,7 @@ async function paintNotifPanel() {
 // ======================================================================
 // Onglet « Bonus » : Sagas, Ajout rapide, Ce soir
 // ======================================================================
-const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['lot', '➕ Ajout rapide'], ['soir', '🌙 Ce soir']];
+const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['top', '🏆 Top'], ['lot', '➕ Ajout'], ['soir', '🌙 Ce soir']];
 
 function renderBonus(params) {
   const p = listPrefs('bonus');
@@ -972,6 +977,7 @@ function renderBonus(params) {
   const body = $('#bonusBody');
   if (p.tab === 'lot') return renderLot(new URLSearchParams(), body);
   if (p.tab === 'soir') return renderTonight(body);
+  if (p.tab === 'top') return renderTop(body);
   return renderSagas(body);
 }
 
@@ -993,22 +999,35 @@ async function ensureCollections(done) {
   done?.();
 }
 
+// « The Punisher - Saga » → « The Punisher » (pour retrouver les séries du même univers)
+const sagaBase = (name) => name.replace(/\s*[-–:]\s*(la\s+)?(saga|collection|trilogie)\s*$/i, '').replace(/^(la\s+)?(saga|collection|trilogie)\s+/i, '').replace(/\s*(collection|saga)$/i, '').trim();
+
 async function loadSagas() {
   const sagas = [];
   // Marvel : films Marvel Studios (sans les courts-métrages), même si aucun n'est encore dans la base
   try {
-    const list = await tmdbList('/discover/movie', { with_companies: '420', sort_by: 'primary_release_date.asc' }, 'movie', 3);
-    const items = list.filter((w) => MCU_CHRONO.includes(w.tmdbId) || (w.date || '') > '2025-06-01');
+    const [list, shows] = await Promise.all([
+      tmdbList('/discover/movie', { with_companies: '420', sort_by: 'primary_release_date.asc' }, 'movie', 3),
+      tmdbList('/discover/tv', { with_companies: '420', sort_by: 'first_air_date.asc' }, 'tv', 2).catch(() => []),
+    ]);
+    const items = list.filter((w) => MCU_CHRONO.includes(w.tmdbId) || (w.date || '') > '2025-06-01')
+      .concat(shows.filter((w) => !/marvel studios|lego/i.test(w.title)));
     if (items.length) sagas.push({ id: 'mcu', name: 'Univers Marvel', items, chrono: true, lot: '#/lot?preset=marvel' });
   } catch {}
   // Sagas (collections TMDB) des films de ma base
   const ids = new Map();
   for (const i of db.all()) if (i.collection?.id) ids.set(i.collection.id, i.collection.name);
   const cols = await pool([...ids.keys()], 3, (id) => tmdb(`/collection/${id}`));
+  const bases = cols.map((c) => sagaBase(c?.name || ''));
+  const series = await pool(bases, 3, (b) => (b.length >= 4 ? tmdb('/search/tv', { query: b }) : null));
   cols.forEach((c, k) => {
     if (!c?.parts?.length) return;
     const items = c.parts.map((r) => fromList(r, 'movie')).filter((w) => w.title);
-    if (items.length > 1) sagas.push({ id: String([...ids.keys()][k]), name: c.name || [...ids.values()][k], items, lot: `#/lot?collection=${[...ids.keys()][k]}` });
+    const b = norm(bases[k]);
+    const tvs = (series[k]?.results || [])
+      .filter((r) => (r.vote_count || 0) >= 30 && b && norm(r.name || '').includes(b) && !(r.genre_ids || []).some((g) => g === 10767 || g === 10763))
+      .sort((x, y) => (y.vote_count || 0) - (x.vote_count || 0)).slice(0, 6).map((r) => fromList(r, 'tv'));
+    if (items.length + tvs.length > 1) sagas.push({ id: String([...ids.keys()][k]), name: c.name || [...ids.values()][k], items: items.concat(tvs), lot: `#/lot?collection=${[...ids.keys()][k]}` });
   });
   return sagas;
 }
@@ -1032,13 +1051,22 @@ async function renderSagas(host) {
     sagas.sort((a, b) => (stat(b).seen > 0) - (stat(a).seen > 0) || (b.id === 'mcu') - (a.id === 'mcu'));
     box.innerHTML = themeToolsHTML() + sagas.map((s) => {
       const chrono = s.chrono && p.order === 'chrono';
-      const items = s.items.slice().sort(chrono
-        ? (a, b) => ((MCU_CHRONO.indexOf(a.tmdbId) + 1 || 999) - (MCU_CHRONO.indexOf(b.tmdbId) + 1 || 999)) || (a.date || '').localeCompare(b.date || '')
-        : (a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+      const byDate = (a, b) => (a.date || '9999').localeCompare(b.date || '9999');
+      let items = s.items.slice().sort(byDate);
+      if (chrono) {
+        const films = items.filter((w) => w.type === 'movie');
+        const rank = new Map();
+        films.forEach((w) => rank.set(w, MCU_CHRONO.includes(w.tmdbId) ? MCU_CHRONO.indexOf(w.tmdbId) : 1000 + films.indexOf(w)));
+        items.filter((w) => w.type === 'tv').forEach((w) => {
+          const before = films.filter((f) => (f.date || '') <= (w.date || ''));
+          rank.set(w, before.length ? Math.max(...before.map((f) => rank.get(f))) + 0.5 : -1);
+        });
+        items = items.sort((a, b) => rank.get(a) - rank.get(b) || byDate(a, b));
+      }
       const { seen, towatch } = stat(s);
       const released = items.filter((w) => w.date && w.date <= t).length;
       const next = items.find((w) => w.date && w.date <= t && db.get(db.keyOf(w.type, w.tmdbId))?.status !== 'seen');
-      const missing = items.filter((w) => !db.has(db.keyOf(w.type, w.tmdbId))).length;
+      const missing = items.filter((w) => w.type === 'movie' && !db.has(db.keyOf(w.type, w.tmdbId))).length;
       const pct = released ? Math.round((seen / released) * 100) : 0;
       const card = (w, k) => remoteCardHTML(w, `<div class="why">${k + 1}. ${w.date > t ? `Sortie ${fmtDate(w.date, { day: 'numeric', month: 'short', year: 'numeric' })}` : esc(w.year || '')}</div>`)
         .replace('class="card"', `class="card${next && w.tmdbId === next.tmdbId ? ' next-up' : ''}"`);
@@ -1049,11 +1077,11 @@ async function renderSagas(host) {
           ${next ? `<a class="chip" href="#/fiche/${next.type}/${next.tmdbId}">▶ Prochain : ${esc(next.title)}</a>` : seen ? '<span class="chip">🏆 Saga terminée</span>' : ''}
           ${s.chrono ? `<span class="seg small saga-order"><button data-order="release" class="${chrono ? '' : 'on'}">Sortie</button><button data-order="chrono" class="${chrono ? 'on' : ''}">Chronologique</button></span>` : ''}
           ${towatch ? `<span class="muted">${towatch} à voir</span>` : ''}
-          ${missing ? `<a class="textbtn" href="${s.lot}">+ ${missing} à ajouter</a>` : ''}
+          ${missing ? `<a class="textbtn" href="${s.lot}">+ ${missing} film${missing > 1 ? 's' : ''} à ajouter</a>` : ''}
         </div>
         <div class="hscroll">${items.map(card).join('')}</div>
       </details>`;
-    }).join('') + '<p class="source">Sagas : collections TMDB. Ordre chronologique Marvel : films seulement, séries non incluses.</p>';
+    }).join('') + '<p class="source">Sagas : collections TMDB, plus les séries du même nom. En ordre chronologique, chaque série Marvel se place après le dernier film sorti avant elle.</p>';
     setNav(sagas.flatMap((s) => s.items));
     box.onclick = (e) => {
       const b = e.target.closest('[data-order]');
@@ -1064,6 +1092,136 @@ async function renderSagas(host) {
   }
   // Les titres ajoutés avant la v1.8 ne savent pas encore à quelle saga ils appartiennent.
   ensureCollections(() => { if (host.isConnected) renderSagas(host); });
+}
+
+
+// ======================================================================
+// Clavier (ordinateur) : flèches pour se déplacer, Échap pour revenir
+// ======================================================================
+function flowCenter(flow) {
+  const items = $$('.fl', flow);
+  const mid = flow.scrollLeft + flow.clientWidth / 2;
+  let best = 0, bestD = Infinity;
+  items.forEach((el, k) => { const d = Math.abs(el.offsetLeft + el.offsetWidth / 2 - mid); if (d < bestD) { bestD = d; best = k; } });
+  return { items, k: best };
+}
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+  const t = e.target;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable;
+  if (e.key === 'Escape') {
+    if (!sheet.hidden) return; // la feuille « + » se ferme déjà
+    if (typing) { t.blur(); return; }
+    const lib = $('#lib.aside-open');
+    if (lib) { lib.classList.remove('aside-open'); return; }
+    if (!(currentRoute in TABS)) $('#backBtn').click();
+    return;
+  }
+  if (typing || !sheet.hidden || t.closest?.('.stars')) return;
+  const flow = $('#flow');
+  if (flow && (e.key === 'Enter' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !t.closest?.('a.card, a.rowitem')) {
+    const { items, k } = flowCenter(flow);
+    e.preventDefault();
+    if (e.key === 'Enter') { location.hash = items[k].getAttribute('href'); return; }
+    items[Math.max(0, Math.min(items.length - 1, k + (e.key === 'ArrowRight' ? 1 : -1)))]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    return;
+  }
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  if (currentRoute === 'fiche') {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const fn = e.key === 'ArrowRight' ? swipe?.left : swipe?.right;
+      if (fn) { e.preventDefault(); slideDir = e.key === 'ArrowRight' ? 1 : -1; fn(); }
+    }
+    return;
+  }
+  const cards = $$('a.card, a.rowitem, a.ag, a.tonight', view).filter((c) => c.offsetParent !== null);
+  if (!cards.length) return;
+  const k = cards.indexOf(document.activeElement);
+  let target;
+  if (k < 0) target = cards[0];
+  else if (e.key === 'ArrowRight') target = cards[k + 1];
+  else if (e.key === 'ArrowLeft') target = cards[k - 1];
+  else {
+    // Haut / bas : la carte la plus proche dans la rangée suivante
+    const r = cards[k].getBoundingClientRect();
+    const down = e.key === 'ArrowDown';
+    const rows = cards.map((c) => ({ c, q: c.getBoundingClientRect() }))
+      .filter(({ q }) => (down ? q.top > r.top + r.height / 2 : q.top < r.top - r.height / 2));
+    if (rows.length) {
+      const dy = Math.min(...rows.map(({ q }) => Math.abs(q.top - r.top)));
+      target = rows.filter(({ q }) => Math.abs(q.top - r.top) - dy < 12)
+        .sort((a, b) => Math.abs(a.q.left - r.left) - Math.abs(b.q.left - r.left))[0]?.c;
+    }
+  }
+  if (target) {
+    e.preventDefault();
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
+});
+
+// ======================================================================
+// Bonus › Les meilleurs (par genre ou par année)
+// ======================================================================
+const TOP_GENRES = [
+  ['', 'Tous genres', ''], ['28', 'Action', '10759'], ['12', 'Aventure', '10759'], ['16', 'Animation', '16'], ['35', 'Comédie', '35'],
+  ['80', 'Policier', '80'], ['99', 'Documentaire', '99'], ['18', 'Drame', '18'], ['10751', 'Familial', '10751'],
+  ['14', 'Fantastique', '10765'], ['27', 'Horreur', ''], ['10749', 'Romance', ''], ['878', 'Science-fiction', '10765'],
+  ['53', 'Thriller', '9648'], ['10752', 'Guerre', '10768'], ['37', 'Western', '37'],
+];
+
+async function renderTop(host) {
+  const p = listPrefs('top');
+  p.mode ||= 'genre'; p.kind ||= 'movie'; p.genre ??= ''; p.year ||= String(new Date().getFullYear() - 1);
+  const thisYear = new Date().getFullYear();
+  const years = [];
+  for (let y = thisYear; y >= 1950; y--) years.push([String(y), String(y)]);
+  const decades = [];
+  for (let d = Math.floor(thisYear / 10) * 10; d >= 1930; d -= 10) decades.push([`d${d}`, `Années ${d}`]);
+  const genres = TOP_GENRES.filter(([m, , tv]) => p.kind === 'movie' || !m || tv);
+  if (!genres.some(([m]) => m === p.genre)) p.genre = '';
+  host.innerHTML = `
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div class="seg" id="topKind"><button data-v="movie">Films</button><button data-v="tv">Séries</button></div>
+      <div class="seg" id="topMode"><button data-v="genre">Par genre</button><button data-v="year">Par année</button></div>
+    </div>
+    ${p.mode === 'genre'
+      ? `<div class="chips top-chips" id="topGenres">${genres.map(([m, l]) => `<button class="chip toggle ${m === p.genre ? 'on' : ''}" data-v="${m}">${l}</button>`).join('')}</div>`
+      : `<select id="topYear" class="top-year">${[...decades, ...years].map(([v, l]) => `<option value="${v}" ${v === p.year ? 'selected' : ''}>${l}</option>`).join('')}</select>`}
+    <p class="hint" id="topHint"></p>
+    <div id="topGrid"><div class="spinner"></div></div>`;
+  $$('#topKind button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.kind));
+  $$('#topMode button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.mode));
+  const again = () => { savePrefs(); renderTop(host); };
+  $('#topKind').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.kind = b.dataset.v; again(); } };
+  $('#topMode').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.mode = b.dataset.v; again(); } };
+  if ($('#topGenres')) $('#topGenres').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.genre = b.dataset.v; again(); } };
+  if ($('#topYear')) $('#topYear').onchange = (e) => { p.year = e.target.value; again(); };
+
+  const tv = p.kind === 'tv';
+  const dateKey = tv ? 'first_air_date' : 'primary_release_date';
+  const params = { sort_by: 'vote_average.desc' };
+  if (p.mode === 'genre') {
+    params['vote_count.gte'] = tv ? '1000' : '3000';
+    const g = TOP_GENRES.find(([m]) => m === p.genre);
+    if (g && g[0]) params.with_genres = tv ? g[2] : g[0];
+  } else {
+    const dec = p.year.startsWith('d') ? Number(p.year.slice(1)) : 0;
+    const from = dec ? `${dec}-01-01` : `${p.year}-01-01`, to = dec ? `${dec + 9}-12-31` : `${p.year}-12-31`;
+    params[`${dateKey}.gte`] = from; params[`${dateKey}.lte`] = to;
+    params['vote_count.gte'] = dec ? (tv ? '400' : '1500') : (tv ? '150' : '400');
+  }
+  if (tv) params.without_genres = '10767,10763'; // talk-shows, infos
+  let list;
+  try { list = (await tmdbList(`/discover/${p.kind}`, params, p.kind, 2)).slice(0, 30); }
+  catch (e) { $('#topGrid').innerHTML = `<div class="error">Classement indisponible : ${esc(e.message)}</div>`; return; }
+  if (!host.isConnected) return;
+  const seen = list.filter((w) => db.get(db.keyOf(w.type, w.tmdbId))?.status === 'seen').length;
+  $('#topHint').textContent = list.length ? `Classement selon les notes TMDB. Vous en avez vu ${seen} sur ${list.length}.` : '';
+  setNav(list);
+  $('#topGrid').innerHTML = list.length
+    ? `<div class="grid">${list.map((w, k) => remoteCardHTML(w, `<div class="why">n° ${k + 1}</div>`)).join('')}</div>`
+    : emptyHTML('🏆', 'Pas assez de titres notés', 'Essayez une autre année ou un autre genre.');
 }
 
 let refreshing = false;
