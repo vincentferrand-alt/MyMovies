@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -960,7 +960,7 @@ async function paintNotifPanel() {
 // ======================================================================
 // Onglet « Bonus » : Sagas, Ajout rapide, Ce soir
 // ======================================================================
-const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['top', '🏆 Top'], ['lot', '➕ Ajout'], ['soir', '🌙 Ce soir']];
+const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['top', '🏆 Top'], ['quiz', '❓ Quiz'], ['lot', '➕ Ajout'], ['soir', '🌙 Soir']];
 
 function renderBonus(params) {
   const p = listPrefs('bonus');
@@ -978,6 +978,7 @@ function renderBonus(params) {
   if (p.tab === 'lot') return renderLot(new URLSearchParams(), body);
   if (p.tab === 'soir') return renderTonight(body);
   if (p.tab === 'top') return renderTop(body);
+  if (p.tab === 'quiz') return renderQuiz(body);
   return renderSagas(body);
 }
 
@@ -1011,7 +1012,7 @@ async function loadSagas() {
       tmdbList('/discover/tv', { with_companies: '420', sort_by: 'first_air_date.asc' }, 'tv', 2).catch(() => []),
     ]);
     const items = list.filter((w) => MCU_CHRONO.includes(w.tmdbId) || (w.date || '') > '2025-06-01')
-      .concat(shows.filter((w) => !/marvel studios|lego/i.test(w.title)));
+      .concat(shows.filter((w) => !/marvel studios|lego/i.test(w.title) && !(w.genreIds || []).includes(16)));
     if (items.length) sagas.push({ id: 'mcu', name: 'Univers Marvel', items, chrono: true, lot: '#/lot?preset=marvel' });
   } catch {}
   // Sagas (collections TMDB) des films de ma base
@@ -1025,7 +1026,7 @@ async function loadSagas() {
     const items = c.parts.map((r) => fromList(r, 'movie')).filter((w) => w.title);
     const b = norm(bases[k]);
     const tvs = (series[k]?.results || [])
-      .filter((r) => (r.vote_count || 0) >= 30 && b && norm(r.name || '').includes(b) && !(r.genre_ids || []).some((g) => g === 10767 || g === 10763))
+      .filter((r) => (r.vote_count || 0) >= 30 && b && norm(r.name || '').includes(b) && !(r.genre_ids || []).some((g) => g === 10767 || g === 10763 || g === 16))
       .sort((x, y) => (y.vote_count || 0) - (x.vote_count || 0)).slice(0, 6).map((r) => fromList(r, 'tv'));
     if (items.length + tvs.length > 1) sagas.push({ id: String([...ids.keys()][k]), name: c.name || [...ids.values()][k], items: items.concat(tvs), lot: `#/lot?collection=${[...ids.keys()][k]}` });
   });
@@ -1223,6 +1224,235 @@ async function renderTop(host) {
     ? `<div class="grid">${list.map((w, k) => remoteCardHTML(w, `<div class="why">n° ${k + 1}</div>`)).join('')}</div>`
     : emptyHTML('🏆', 'Pas assez de titres notés', 'Essayez une autre année ou un autre genre.');
 }
+
+
+// ======================================================================
+// Souris : faire défiler les rangées en glissant (bouton enfoncé)
+// ======================================================================
+(() => {
+  let drag = null;
+  const SCROLLERS = '.hscroll, .flow, .top-chips, .cast';
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = e.target.closest?.(SCROLLERS);
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    drag = { el, x: e.clientX, left: el.scrollLeft, moved: false, snap: el.style.scrollSnapType };
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) < 6) return;
+    if (!drag.moved) { drag.moved = true; drag.el.style.scrollSnapType = 'none'; drag.el.classList.add('dragging'); hidePeek(); }
+    drag.el.scrollLeft = drag.left - dx;
+  });
+  const end = () => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    if (!d.moved) return;
+    d.el.classList.remove('dragging');
+    // Le carrousel se recale sur la jaquette la plus proche
+    requestAnimationFrame(() => { d.el.style.scrollSnapType = d.snap; });
+    // Le clic qui suit un glisser n'ouvre pas la fiche
+    const stop = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
+    document.addEventListener('click', stop, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener('click', stop, { capture: true }), 50);
+  };
+  document.addEventListener('pointerup', end);
+  document.addEventListener('pointercancel', end);
+  document.addEventListener('dragstart', (e) => { if (e.target.closest?.(SCROLLERS + ', .grid')) e.preventDefault(); });
+})();
+
+// ======================================================================
+// Ordinateur : aperçu au survol d'une jaquette
+// ======================================================================
+const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+let peekTimer = 0, peekFor = null;
+const peekEl = document.createElement('div');
+peekEl.className = 'peek';
+peekEl.hidden = true;
+document.body.appendChild(peekEl);
+function hidePeek() { clearTimeout(peekTimer); peekFor = null; peekEl.hidden = true; }
+
+async function peekData(type, id) {
+  const local = db.get(db.keyOf(type, id));
+  const base = local || await details(type, id);
+  let provs = [];
+  try {
+    const d = await tmdb(`/${type}/${id}/watch/providers`);
+    const fr = d.results?.FR || {};
+    provs = [...(fr.flatrate || []), ...(fr.free || [])].slice(0, 5);
+  } catch {}
+  return { it: base, local, provs };
+}
+
+if (canHover) {
+  document.addEventListener('mouseover', (e) => {
+    const a = e.target.closest?.('a.card, a.fl');
+    if (!a || a === peekFor || a.closest('.dragging')) return;
+    const m = (a.getAttribute('href') || '').match(/^#\/fiche\/(movie|tv)\/(\d+)/);
+    if (!m) return;
+    hidePeek();
+    peekFor = a;
+    peekTimer = setTimeout(async () => {
+      let data;
+      try { data = await peekData(m[1], Number(m[2])); } catch { return; }
+      if (peekFor !== a || !a.isConnected) return;
+      const { it, local, provs } = data;
+      const meta = [it.year, typeLabel(it.type), it.type === 'tv' ? (it.seasons ? `${it.seasons} saison${it.seasons > 1 ? 's' : ''}` : '') : runtime(it.runtime)].filter(Boolean).join(' · ');
+      const who = (it.directors || []).slice(0, 2).map((p) => p.name).join(', ');
+      peekEl.innerHTML = `
+        <b>${esc(it.title)}</b>
+        <span class="pm">${esc(meta)}${who ? ` · ${esc(who)}` : ''}</span>
+        ${(it.genres || []).length ? `<span class="pg">${esc(it.genres.slice(0, 3).join(', '))}</span>` : ''}
+        <div class="pr">
+          ${local?.myRating ? `<span class="mine">★ ${fmtRating(local.myRating)}</span>` : ''}
+          ${it.tmdbRating ? `<span>TMDB ${String(it.tmdbRating).replace('.', ',')}</span>` : ''}
+          ${local ? `<span>${local.status === 'seen' ? '✓ Vu' : 'À voir'}${local.fav ? ' · ❤️' : ''}</span>` : ''}
+        </div>
+        <p>${esc((it.overview || 'Pas de résumé.').slice(0, 330))}${(it.overview || '').length > 330 ? '…' : ''}</p>
+        ${provs.length ? `<div class="pp">${provs.map((p) => `<img src="${img(p.logo_path, 'w92')}" alt="${esc(p.provider_name)}" title="${esc(p.provider_name)}">`).join('')}</div>` : ''}`;
+      peekEl.hidden = false;
+      const r = a.getBoundingClientRect(), w = peekEl.offsetWidth, h = peekEl.offsetHeight;
+      let x = r.right + 12;
+      if (x + w > innerWidth - 8) x = r.left - w - 12;
+      if (x < 8) x = Math.max(8, Math.min(innerWidth - w - 8, r.left));
+      const y = Math.max(8, Math.min(innerHeight - h - 8, r.top));
+      peekEl.style.left = `${x}px`; peekEl.style.top = `${y}px`;
+    }, 450);
+  });
+  document.addEventListener('mouseout', (e) => {
+    if (peekFor && !peekFor.contains(e.relatedTarget)) hidePeek();
+  });
+  window.addEventListener('scroll', hidePeek, { passive: true, capture: true });
+  window.addEventListener('hashchange', hidePeek);
+}
+
+// ======================================================================
+// Bonus › Quiz
+// ======================================================================
+const FAMOUS_DIRECTORS = ['Steven Spielberg', 'Christopher Nolan', 'Martin Scorsese', 'Quentin Tarantino', 'Ridley Scott', 'James Cameron',
+  'Denis Villeneuve', 'David Fincher', 'Luc Besson', 'Stanley Kubrick', 'Peter Jackson', 'Tim Burton', 'Clint Eastwood', 'Wes Anderson'];
+const shuffle = (a) => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+const pickOthers = (list, good, n = 3) => shuffle([...new Set(list)].filter((x) => x && x !== good)).slice(0, n);
+
+function maskTitle(text, title) {
+  let out = text;
+  const words = title.split(/[\s:,'’-]+/).filter((w) => w.length > 3);
+  for (const w of [title, ...words]) out = out.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '▒▒▒');
+  return out;
+}
+
+// Fabrique une question sur le film f ; pool = autres films (pour les mauvaises réponses)
+function makeQuestion(f, pool) {
+  const titles = pool.map((x) => x.title);
+  const kinds = [];
+  if ((f.directors || []).length && f.type === 'movie') kinds.push('director');
+  if (f.year) kinds.push('year');
+  if ((f.cast || []).some((c) => c.character && !/himself|herself|lui-même|voice/i.test(c.character))) kinds.push('role');
+  if (f.backdrop) kinds.push('image', 'image');
+  if ((f.overview || '').length > 80) kinds.push('plot');
+  const kind = kinds[Math.floor(Math.random() * kinds.length)];
+  const titleQ = (good) => shuffle([good, ...pickOthers(titles, good)]);
+  switch (kind) {
+    case 'director': {
+      const good = f.directors[0].name;
+      const others = pickOthers([...pool.flatMap((x) => (x.directors || []).map((d) => d.name)), ...FAMOUS_DIRECTORS], good);
+      return { q: `Qui a réalisé « ${f.title} » ?`, choices: shuffle([good, ...others]), good };
+    }
+    case 'year': {
+      const y = Number(f.year);
+      const deltas = shuffle([-6, -4, -3, -2, -1, 1, 2, 3, 4, 5]).slice(0, 3);
+      const good = String(y);
+      return { q: `En quelle année est sorti${f.type === 'tv' ? 'e la série' : ''} « ${f.title} » ?`, choices: shuffle([good, ...deltas.map((d) => String(y + d))]), good };
+    }
+    case 'role': {
+      const c = shuffle(f.cast.filter((x) => x.character && !/himself|herself|lui-même|voice/i.test(x.character)).slice(0, 4))[0];
+      return { q: `Dans quel${f.type === 'tv' ? 'le série' : ' film'} retrouve-t-on ${c.name} dans le rôle de « ${c.character} » ?`, choices: titleQ(f.title), good: f.title };
+    }
+    case 'image':
+      return { q: 'De quel titre est tirée cette image ?', image: img(f.backdrop, 'w780'), choices: titleQ(f.title), good: f.title };
+    default:
+      return { q: 'Quel titre se cache derrière ce résumé ?', text: maskTitle(f.overview.slice(0, 380), f.title), choices: titleQ(f.title), good: f.title };
+  }
+}
+
+let quiz = null;
+async function renderQuiz(host) {
+  const p = listPrefs('quiz');
+  p.src ||= 'mine';
+  const best = JSON.parse(localStorage.getItem('mm-quiz-best') || '{}');
+  if (!quiz || quiz.done) {
+    const mineCount = db.all().filter((i) => i.status === 'seen').length;
+    host.innerHTML = `
+      <div class="panel quiz-start">
+        <h3>❓ Quiz ciné</h3>
+        <p>10 questions : réalisateur, année de sortie, rôle d’un acteur, image à reconnaître, résumé mystère.</p>
+        <div class="seg big" id="quizSrc"><button data-v="mine">Mes films vus (${mineCount})</button><button data-v="classics">Grands classiques</button></div>
+        ${quiz?.done ? `<p class="quiz-score">Score : <b>${quiz.score} / ${quiz.qs.length}</b> ${quiz.score >= 8 ? '🏆' : quiz.score >= 5 ? '👏' : '🎬'}</p>` : ''}
+        <p class="hint">Meilleur score : mes films ${best.mine ?? '–'} / 10 · classiques ${best.classics ?? '–'} / 10</p>
+        <button class="btn block" id="quizGo">${quiz?.done ? 'Rejouer' : 'Commencer'}</button>
+      </div>`;
+    $$('#quizSrc button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.src));
+    $('#quizSrc').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.src = b.dataset.v; savePrefs(); $$('#quizSrc button').forEach((x) => x.classList.toggle('on', x === b)); } };
+    $('#quizGo').onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      e.currentTarget.innerHTML = '<span class="spinner inline"></span> Préparation…';
+      try { quiz = await buildQuiz(p.src); }
+      catch (err) { toast(err.message); quiz = null; }
+      if (host.isConnected) renderQuiz(host);
+    };
+    return;
+  }
+  const k = quiz.i, q = quiz.qs[k];
+  host.innerHTML = `
+    <div class="quiz">
+      <div class="quiz-top"><span>Question ${k + 1} / ${quiz.qs.length}</span><span>Score : ${quiz.score}</span></div>
+      <div class="saga-bar"><i style="width:${(k / quiz.qs.length) * 100}%"></i></div>
+      <h3>${esc(q.q)}</h3>
+      ${q.image ? `<img class="quiz-img" src="${q.image}" alt="">` : ''}
+      ${q.text ? `<p class="quiz-text">« ${esc(q.text)} »</p>` : ''}
+      <div class="quiz-choices">${q.choices.map((c) => `<button class="btn ghost" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <div id="quizNext"></div>
+    </div>`;
+  $('.quiz-choices').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b || quiz.answered === k) return;
+    quiz.answered = k;
+    const ok = b.dataset.c === q.good;
+    if (ok) quiz.score++;
+    navigator.vibrate?.(ok ? 15 : [30, 40, 30]);
+    $$('.quiz-choices button').forEach((x) => { x.disabled = true; if (x.dataset.c === q.good) x.classList.add('good'); else if (x === b) x.classList.add('bad'); });
+    const last = k === quiz.qs.length - 1;
+    $('#quizNext').innerHTML = `<p class="quiz-fb">${ok ? '✅ Bonne réponse !' : `❌ C’était « ${esc(q.good)} ».`}
+      <a href="#/fiche/${q.f.type}/${q.f.tmdbId}">Voir la fiche</a></p>
+      <button class="btn block" id="quizNextBtn">${last ? 'Voir mon score' : 'Question suivante →'}</button>`;
+    $('#quizNextBtn').onclick = () => {
+      if (last) {
+        quiz.done = true;
+        if (quiz.score > (best[quiz.src] ?? -1)) { best[quiz.src] = quiz.score; localStorage.setItem('mm-quiz-best', JSON.stringify(best)); }
+      } else quiz.i++;
+      renderQuiz(host);
+    };
+  };
+}
+
+async function buildQuiz(src) {
+  let pool;
+  if (src === 'mine') {
+    pool = db.all().filter((i) => i.status === 'seen' && i.title);
+    if (pool.length < 4) throw new Error('Il faut au moins 4 titres vus : essayez « Grands classiques ».');
+  } else {
+    const list = await tmdbList('/discover/movie', { sort_by: 'vote_count.desc', 'vote_count.gte': '8000' }, 'movie', 3);
+    const chosen = shuffle(list).slice(0, 14);
+    pool = (await pool_(chosen)).filter(Boolean);
+    if (pool.length < 4) throw new Error('Classiques indisponibles pour le moment.');
+  }
+  const films = shuffle(pool);
+  const qs = Array.from({ length: 10 }, (_, i) => films[i % films.length]).map((f) => ({ ...makeQuestion(f, pool), f }));
+  return { src, qs, i: 0, score: 0, answered: -1, done: false };
+}
+const pool_ = (list) => pool(list, 4, (w) => details(w.type, w.tmdbId));
 
 let refreshing = false;
 async function backgroundRefresh(list) {
