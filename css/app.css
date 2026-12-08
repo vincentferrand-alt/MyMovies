@@ -510,3 +510,34 @@ a.card:focus-visible, a.rowitem:focus-visible, a.ag:focus-visible, a.tonight:foc
 .top-chips .chip { font-size: 13px; padding: 5px 11px; }
 .top-year { width: auto; min-width: 160px; margin-bottom: 4px; }
 #bonusTabs button { font-size: 13px; }
+
+/* ---- Lot 6 : souris, aperçu, quiz ---- */
+.hscroll, .flow, .top-chips, .cast { cursor: grab; }
+.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.dragging a { pointer-events: none; }
+.card img, .fl img { -webkit-user-drag: none; user-select: none; }
+#bonusTabs { overflow-x: auto; scrollbar-width: none; }
+#bonusTabs button { flex: 1 0 auto; }
+.peek { position: fixed; z-index: 60; width: 300px; padding: 12px 14px; border-radius: 14px; background: rgba(24, 26, 33, 0.97); border: 1px solid var(--line);
+  box-shadow: 0 12px 40px rgba(0,0,0,.55); pointer-events: none; font-size: 13px; animation: peekIn .15s ease-out; }
+@keyframes peekIn { from { opacity: 0; transform: translateY(4px); } }
+.peek b { display: block; font-size: 16px; margin-bottom: 2px; }
+.peek .pm, .peek .pg { display: block; color: var(--muted); font-size: 12px; }
+.peek .pr { display: flex; gap: 10px; margin: 8px 0 4px; font-weight: 650; font-size: 12px; }
+.peek .pr .mine { color: var(--accent); }
+.peek p { margin: 6px 0 0; line-height: 1.45; color: #d6d8de; }
+.peek .pp { display: flex; gap: 6px; margin-top: 10px; }
+.peek .pp img { width: 28px; height: 28px; border-radius: 7px; }
+.quiz h3 { font-size: 19px; line-height: 1.3; margin: 14px 0 12px; }
+.quiz-top { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; }
+.quiz-img { width: 100%; max-width: 640px; aspect-ratio: 16/9; object-fit: cover; border-radius: 12px; margin-bottom: 12px; display: block; }
+.quiz-text { font-style: italic; line-height: 1.5; color: #d6d8de; }
+.quiz-choices { display: grid; gap: 8px; }
+@media (min-width: 600px) { .quiz-choices { grid-template-columns: 1fr 1fr; } }
+.quiz-choices .btn { text-align: left; justify-content: flex-start; white-space: normal; }
+.quiz-choices .btn.good { background: rgba(60, 180, 100, .25); border-color: #3cb464; color: #fff; opacity: 1; }
+.quiz-choices .btn.bad { background: rgba(220, 70, 70, .25); border-color: #dc4646; color: #fff; opacity: 1; }
+.quiz-fb { margin: 14px 0 10px; }
+.quiz-fb a { margin-left: 8px; color: var(--accent); }
+.quiz-score { font-size: 18px; }
+.quiz-start .seg { margin: 8px 0 12px; }
