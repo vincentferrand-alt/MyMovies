@@ -950,31 +950,40 @@ async function renderLot(params, host = view) {
     </div>
     <div class="lot-rows">${items.map((w, k) => {
       const inBase = db.get(db.keyOf(w.type, w.tmdbId));
-      return `<label class="lot-row ${inBase ? 'done' : ''}">
-        <input type="checkbox" data-k="${k}" ${inBase ? 'disabled' : 'checked'}>
+      const tw = inBase?.status === 'towatch';
+      return `<label class="lot-row ${inBase ? 'done' : ''}${tw ? ' tw' : ''}">
+        <input type="checkbox" data-k="${k}" ${tw ? 'data-tw="1"' : ''} ${inBase ? 'disabled' : 'checked'}>
         ${posterHTML(w.poster, w.title, 'w92')}
         <div><b>${esc(w.title)}</b><span>${esc(w.year || 'Date inconnue')}${w.date > t ? ' · à venir' : ''}${w.role ? ` · ${esc(w.role)}` : ''}</span></div>
         ${inBase ? `<em>${inBase.status === 'seen' ? '✓ Vu' : 'À voir'}</em>` : `<a class="lot-open" href="#/fiche/${w.type}/${w.tmdbId}" aria-label="Voir la fiche">›</a>`}
       </label>`;
     }).join('')}</div>
     <div class="lot-bar"><button class="btn block" id="lotAdd"></button></div>`;
-  const boxes = $$('.lot-rows input:not([disabled])');
+  // Les films déjà « À voir » peuvent être cochés pour passer en « Vu » (décochés par défaut).
+  const boxes = $$('.lot-rows input').filter((b) => !b.disabled || b.dataset.tw);
+  const usable = () => boxes.filter((b) => !b.disabled);
   const count = () => {
-    const n = boxes.filter((b) => b.checked).length;
+    boxes.filter((b) => b.dataset.tw).forEach((b) => {
+      const on = lp.status === 'seen';
+      if (!on) b.checked = false;
+      b.disabled = !on;
+      b.closest('.lot-row').classList.toggle('done', !on);
+    });
+    const n = usable().filter((b) => b.checked).length;
     $$('#lotDest button').forEach((b) => b.classList.toggle('on', b.dataset.v === lp.status));
     $('#lotAdd').textContent = n ? `Ajouter ${n} film${n > 1 ? 's' : ''} à « ${lp.status === 'seen' ? 'Vu' : 'À voir'} »` : 'Cochez des films';
     $('#lotAdd').disabled = !n;
-    const have = items.length - boxes.length;
-    $('#lotCount').textContent = `${items.length} films${have ? ` · ${have} déjà dans ma base` : ''}`;
+    const have = items.length - usable().length;
+    $('#lotCount').textContent = `${items.length} films${have ? ` · ${have} déjà dans ma base` : ''}${lp.status === 'seen' && boxes.some((b) => b.dataset.tw) ? ' · cochez un film « À voir » pour le passer en « Vu »' : ''}`;
   };
   boxes.forEach((b) => b.addEventListener('change', count));
   $('#lotDest').onclick = (e) => { const b = e.target.closest('button'); if (b) { lp.status = b.dataset.v; savePrefs(); count(); } };
-  $('#lotAll').onclick = () => { boxes.forEach((b) => (b.checked = true)); count(); };
-  $('#lotNone').onclick = () => { boxes.forEach((b) => (b.checked = false)); count(); };
+  $('#lotAll').onclick = () => { usable().forEach((b) => (b.checked = true)); count(); };
+  $('#lotNone').onclick = () => { usable().forEach((b) => (b.checked = false)); count(); };
   count();
   $('#lotAdd').onclick = async (e) => {
     const btn = e.currentTarget;
-    const chosen = boxes.filter((b) => b.checked).map((b) => items[Number(b.dataset.k)]);
+    const chosen = usable().filter((b) => b.checked).map((b) => items[Number(b.dataset.k)]);
     btn.disabled = true;
     const dest = lp.status;
     let done = 0, failed = 0;
@@ -982,7 +991,7 @@ async function renderLot(params, host = view) {
       try { await addTitle(w.type, w.tmdbId, { status: dest }); } catch { failed++; }
       done++; btn.textContent = `Ajout… ${done} / ${chosen.length}`;
     });
-    toast(`${chosen.length - failed} film${chosen.length - failed > 1 ? 's' : ''} ajouté${chosen.length - failed > 1 ? 's' : ''} à « ${dest === 'seen' ? 'Vu' : 'À voir'} »${dest === 'seen' ? ' · notez-les depuis leur fiche' : ''}${failed ? ` (${failed} échec${failed > 1 ? 's' : ''})` : ''}`);
+    toast(`${chosen.length - failed} film${chosen.length - failed > 1 ? 's' : ''} ${dest === 'seen' ? 'mis' : 'ajouté'}${chosen.length - failed > 1 ? 's' : ''} dans « ${dest === 'seen' ? 'Vu' : 'À voir'} »${dest === 'seen' ? ' · notez-les depuis leur fiche' : ''}${failed ? ` (${failed} échec${failed > 1 ? 's' : ''})` : ''}`);
     if (host.isConnected) renderLot(params, host);
   };
 }
