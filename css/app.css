@@ -379,6 +379,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; font-we
   --fw: min(64vw, 330px);
   display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
   margin: 0 -16px; padding: 20px calc(50% - var(--fw) / 2) 16px; -webkit-overflow-scrolling: touch;
+  isolation: isolate; /* garde les z-index des jaquettes à l'intérieur du carrousel (sinon elles passent au-dessus de la feuille « Ajouter ») */
 }
 .flow::-webkit-scrollbar { display: none; }
 .fl { flex: 0 0 var(--fw); scroll-snap-align: center; margin: 0 calc(var(--fw) * -0.11); transition: transform .08s linear, opacity .08s linear; will-change: transform; text-decoration: none; }
