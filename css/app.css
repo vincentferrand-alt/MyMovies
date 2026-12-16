@@ -167,6 +167,9 @@ main { padding: 12px 16px 0; max-width: 1100px; margin: 0 auto; outline: none; }
 .results .info b { display: block; font-size: 15px; }
 .results .info span { display: block; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .results .info .in { color: var(--good); font-weight: 600; }
+.results li:has(.pick-acts) { flex-wrap: wrap; }
+.pick-acts { flex-basis: 100%; display: flex; gap: 8px; flex-wrap: wrap; padding-left: 60px; margin-top: -2px; }
+.pick-acts .chip { font-size: 13px; padding: 6px 12px; text-decoration: none; }
 
 .pickcard { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 18px; }
 .pickcard .poster { width: 96px; flex-shrink: 0; }

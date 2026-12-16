@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.2.2';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -1655,10 +1655,14 @@ function renderSearchStep() {
       box.innerHTML = res.slice(0, 20).map((r, k) => {
         const inBase = db.get(db.keyOf(r.type, r.tmdbId));
         const lab = inBase ? `<span class="in">Déjà dans « ${inBase.status === 'seen' ? 'Vu' : 'À voir'} »</span>` : '';
+        const acts = !inBase ? '' : `<div class="pick-acts">${inBase.status === 'seen'
+          ? `<button class="chip sbtn" data-act="rate" data-k="${k}">★ ${inBase.myRating ? 'Changer ma note' : 'Noter'}</button>`
+          : `<button class="chip sbtn" data-act="seen" data-k="${k}">✓ Je l’ai vu</button>`}
+          <a class="chip sbtn" href="#/fiche/${r.type}/${r.tmdbId}" data-act="open">Revoir la fiche ›</a></div>`;
         return `<li><button class="pick" data-k="${k}">
           <div class="thumb">${r.poster ? `<img src="${img(r.poster, 'w92')}" alt="" loading="lazy">` : ''}</div>
           <div class="info"><b>${esc(r.title)}</b><span>${esc([r.year, r.originalTitle !== r.title ? r.originalTitle : ''].filter(Boolean).join(' · '))}</span>${lab}<span>${esc(r.overview || '')}</span></div>
-        </button></li>`;
+        </button>${acts}</li>`;
       }).join('');
     } catch (e) {
       if (my === seq) box.innerHTML = `<div class="error">Recherche impossible : ${esc(e.message)}</div>`;
@@ -1667,6 +1671,12 @@ function renderSearchStep() {
   input.addEventListener('input', debounce(doSearch, 350));
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); doSearch(); } });
   $('#addResults').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-act]');
+    if (a) {
+      if (a.dataset.act === 'open') { e.preventDefault(); const h = a.getAttribute('href'); closeSheet(); location.hash = h.slice(1); return; }
+      renderConfirmStep(addState.results[Number(a.dataset.k)], 'seen');
+      return;
+    }
     const b = e.target.closest('button.pick');
     if (b) renderConfirmStep(addState.results[Number(b.dataset.k)]);
   });
@@ -1674,9 +1684,9 @@ function renderSearchStep() {
   setTimeout(() => input.focus(), 250);
 }
 
-function renderConfirmStep(r) {
+function renderConfirmStep(r, forceStatus) {
   const existing = db.get(db.keyOf(r.type, r.tmdbId));
-  let status = existing?.status || (currentRoute === 'a-voir' ? 'towatch' : 'seen');
+  let status = forceStatus || existing?.status || (currentRoute === 'a-voir' ? 'towatch' : 'seen');
   let rating = existing?.myRating || 0;
   sheet.innerHTML = `
     <div class="grab"></div>
