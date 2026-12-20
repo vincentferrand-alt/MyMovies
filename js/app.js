@@ -124,7 +124,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.2.2';
+const APP_VERSION = '2.2.3';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -192,6 +192,7 @@ async function addTitle(type, tmdbId, { status, myRating = 0, myReview = '' }) {
     myReview: myReview || existing?.myReview || '',
     addedAt: existing?.addedAt || Date.now(),
     watchedAt: status === 'seen' ? existing?.watchedAt || today() : existing?.watchedAt || '',
+    seenAt: status === 'seen' && existing?.status !== 'seen' ? Date.now() : existing?.seenAt || 0,
   };
   await db.put(item);
   return item;
@@ -314,8 +315,14 @@ db.onChange(debounce(() => {
 // ======================================================================
 let updateGrid = null;
 
+// Moment où le titre est passé dans « Vu » (seenAt), sinon date « Vu le », sinon date d'ajout
+function seenTime(i) {
+  return i.seenAt || (i.watchedAt && Date.parse(i.watchedAt + 'T23:59:59')) || i.addedAt || 0;
+}
+
 const SORTS = {
   added: { label: "Date d'ajout", key: (i) => i.addedAt || 0, dir: 'desc' },
+  recent: { label: 'Vus récemment', key: seenTime, dir: 'desc', only: 'seen' },
   watched: { label: 'Date de visionnage', key: (i) => i.watchedAt || '', dir: 'desc', only: 'seen' },
   title: { label: 'Titre', key: (i) => norm(i.title), dir: 'asc' },
   year: { label: 'Année', key: (i) => i.releaseDate || i.year || '', dir: 'desc' },
@@ -1905,6 +1912,7 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
         const cur = db.get(it.id);
         cur.status = b.dataset.v;
         if (cur.status === 'seen' && !cur.watchedAt) cur.watchedAt = today();
+        if (cur.status === 'seen') cur.seenAt = Date.now();
         await db.put(cur);
         toast(cur.status === 'seen' ? 'Déplacé dans « Vu »' : 'Déplacé dans « À voir »');
         paintDetail(cur, true, { keepScroll: true });
