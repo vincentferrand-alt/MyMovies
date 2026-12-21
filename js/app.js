@@ -1,4 +1,6 @@
 import * as db from './db.js';
+import * as cfg from './config.js';
+import { buildProfile, match, diversify, top, normGenres } from './taste.js';
 import { img, search, details, recommendations, person, omdb, tmdb, tmdbList, genreNames, moreInfo, fromList } from './tmdb.js';
 
 // ======================================================================
@@ -124,7 +126,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.2.3';
+const APP_VERSION = '2.3.0';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -194,6 +196,9 @@ async function addTitle(type, tmdbId, { status, myRating = 0, myReview = '' }) {
     watchedAt: status === 'seen' ? existing?.watchedAt || today() : existing?.watchedAt || '',
     seenAt: status === 'seen' && existing?.status !== 'seen' ? Date.now() : existing?.seenAt || 0,
   };
+  // Titres aimés dont celui-ci est proche (s'il vient de « Pour moi »), pour garder la même estimation.
+  const near = existing?.near || nearOf(id);
+  if (near?.length) item.near = near;
   await db.put(item);
   return item;
 }
@@ -212,11 +217,25 @@ const isStale = (it) => !it.refreshedAt || Date.now() - it.refreshedAt > STALE[i
 // Routeur
 // ======================================================================
 const TABS = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'Suggestions pour moi', bonus: 'Bonus' };
+const TAB_NAMES = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'Pour moi', bonus: 'Bonus' };
 let currentRoute = '';
 let navDepth = 0;
+const homeHash = () => '#/' + cfg.homeTab();
+
+// Onglets du bas : ordre et onglets masqués choisis dans « Personnaliser »
+function applyTabs() {
+  const bar = $('.tabbar');
+  const visible = cfg.visibleTabs();
+  cfg.tabOrder().forEach((id) => {
+    const a = $(`a[data-tab="${id}"]`, bar);
+    a.hidden = !visible.includes(id);
+    bar.appendChild(a);
+  });
+  bar.style.setProperty('--tabs-n', visible.length);
+}
 
 function route() {
-  const full = location.hash.replace(/^#\/?/, '') || 'vu';
+  const full = location.hash.replace(/^#\/?/, '') || cfg.homeTab();
   const qi = full.indexOf('?');
   const hash = qi < 0 ? full : full.slice(0, qi);
   const params = new URLSearchParams(qi < 0 ? '' : full.slice(qi + 1));
@@ -226,7 +245,7 @@ function route() {
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
   $('#backBtn').hidden = isTab;
   $('#settingsBtn').hidden = !isTab;
-  $('#addBtn').hidden = ['reglages', 'import', 'lot'].includes(name);
+  $('#addBtn').hidden = ['reglages', 'import', 'lot', 'perso', 'gouts'].includes(name);
   $('#pageTitle').textContent = TABS[name] || '';
   enterPage();
   window.scrollTo(0, 0);
@@ -246,7 +265,9 @@ function route() {
     case 'ce-soir': return renderTonight();
     case 'lot': return renderLot(params);
     case 'bonus': return renderBonus(params);
-    default: location.hash = '#/vu';
+    case 'perso': return renderCustomize();
+    case 'gouts': return renderTaste();
+    default: location.hash = homeHash();
   }
 }
 
@@ -302,7 +323,7 @@ function enterPage() {
 window.addEventListener('hashchange', () => { navDepth++; route(); });
 $('#backBtn').addEventListener('click', () => {
   if (navDepth > 0 && history.length > 1) history.back();
-  else location.hash = '#/vu';
+  else location.hash = homeHash();
 });
 
 // Ré-affiche la vue courante quand la base change (sauf fiches, gérées localement).
@@ -329,6 +350,7 @@ const SORTS = {
   mine: { label: 'Ma note', key: (i) => i.myRating || 0, dir: 'desc' },
   tmdb: { label: 'Note TMDB', key: (i) => i.tmdbRating || 0, dir: 'desc' },
   duration: { label: 'Durée', key: (i) => (i.type === 'movie' && i.runtime) || 0, dir: 'asc', missingLast: true },
+  match: { label: 'Selon mes goûts', key: (i) => matchOf(i).score, dir: 'desc', only: 'towatch' },
   next: { label: 'Prochain épisode', key: (i) => i.nextEpisode?.date || '9999', dir: 'asc' },
 };
 
@@ -369,7 +391,7 @@ function renderList(status) {
         </div>
       </div>
     </div>
-    ${status === 'towatch' ? '<div class="quick-row"><a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a><a class="tonight-btn alt" href="#/lot">➕ Ajout rapide</a></div>' : ''}
+    ${status === 'towatch' && cfg.get('quick') ? '<div class="quick-row"><a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a><a class="tonight-btn alt" href="#/lot">➕ Ajout rapide</a></div>' : ''}
     <div class="lib" id="lib">
       <div class="aside-backdrop" id="asideBd"></div>
       <aside class="aside" id="aside">
@@ -460,6 +482,7 @@ function renderList(status) {
     $('#count').textContent = total ? `${list.length} titre${list.length > 1 ? 's' : ''}${list.length !== total ? ` sur ${total}` : ''} · tri : ${s.label.toLowerCase()}${peopleHint}` : '';
 
     const wrap = $('#gridWrap');
+    const card = (i) => cardHTML(i, { match: p.sort === 'match' });
     const shareBtn = $('#shareList');
     shareBtn.hidden = !list.length;
     shareBtn.onclick = () => shareList(list, p.flag === 'fav' ? 'Mes coups de cœur' : p.flag === 'reco' ? 'Les titres que je conseille'
@@ -476,13 +499,13 @@ function renderList(status) {
       return;
     }
     if (p.view === 'themes') {
-      wrap.innerHTML = themeRowsHTML(list, cardHTML) + '<p class="source">Un titre peut apparaître dans plusieurs thèmes.</p>';
+      wrap.innerHTML = themeRowsHTML(list, card) + '<p class="source">Un titre peut apparaître dans plusieurs thèmes.</p>';
       ensureKeywords(list);
       return;
     }
-    if (p.view === 'list') wrap.innerHTML = `<div class="rows">${list.map(rowItemHTML).join('')}</div>`;
+    if (p.view === 'list') wrap.innerHTML = `<div class="rows">${list.map((i) => rowItemHTML(i, { match: p.sort === 'match' })).join('')}</div>`;
     else if (p.view === 'flow') renderFlow(wrap, list);
-    else wrap.innerHTML = `<div class="grid">${list.map(cardHTML).join('')}</div>`;
+    else wrap.innerHTML = `<div class="grid">${list.map(card).join('')}</div>`;
   };
   // Ré-affichage après une synchro ou une actualisation : on garde la jaquette sélectionnée au clavier.
   updateGrid = () => {
@@ -509,7 +532,7 @@ function renderList(status) {
   backgroundRefresh(db.all().filter((i) => i.status === status && i.type === 'tv'));
 }
 
-function rowItemHTML(i) {
+function rowItemHTML(i, opts) {
   const meta = [i.year, typeLabel(i.type), i.type === 'tv' ? (i.seasons ? `${i.seasons} saison${i.seasons > 1 ? 's' : ''}` : '') : runtime(i.runtime)].filter(Boolean).join(' · ');
   const next = i.type === 'tv' && i.nextEpisode?.date && daysUntil(i.nextEpisode.date) >= 0
     ? `<span class="pill">S${i.nextEpisode.season}E${i.nextEpisode.episode} · ${fmtDate(i.nextEpisode.date, { day: 'numeric', month: 'short' })}</span>` : '';
@@ -520,7 +543,7 @@ function rowItemHTML(i) {
       <span>${esc(meta)}</span>
       <span class="g">${esc((i.genres || []).slice(0, 3).join(', '))}</span>
       <div class="rr">${i.myRating ? starsHTML(i.myRating, { readonly: true }) : '<span class="muted">Pas noté</span>'}
-        ${i.tmdbRating ? `<span class="tm">TMDB ${i.tmdbRating.toFixed(1)}</span>` : ''}${next}</div>
+        ${i.tmdbRating ? `<span class="tm">TMDB ${i.tmdbRating.toFixed(1)}</span>` : ''}${opts?.match ? `<span class="pill">${matchOf(i).pct} % pour vous</span>` : ''}${next}</div>
     </div></a>`;
 }
 
@@ -805,7 +828,7 @@ const PLATFORMS = [
   ['paramount', 'Paramount+', /paramount/i], ['francetv', 'france.tv', /france\s?tv/i], ['arte', 'Arte', /^arte/i],
   ['tf1', 'TF1+', /tf1/i], ['m6', 'M6+', /m6\s?\+|6play/i], ['crunchyroll', 'Crunchyroll', /crunchyroll/i],
 ];
-const myPlatforms = () => new Set(JSON.parse(localStorage.getItem('mm-platforms') || '[]'));
+const myPlatforms = () => new Set(cfg.ids('plat:'));
 
 async function providersOf(it) {
   try {
@@ -824,7 +847,7 @@ async function renderTonight(host = view) {
   const p = listPrefs('tonight');
   const mine = myPlatforms();
   host.innerHTML = `
-    <p class="hint" style="margin-top:0">Trois idées piochées dans votre liste « À voir ».</p>
+    <p class="hint" style="margin-top:0">Trois idées piochées dans votre liste « À voir », selon vos goûts.</p>
     <h4 class="opt-h">Temps disponible</h4>
     <div class="opts" id="tnDur">${DURATIONS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
     <div class="row mt" style="gap:8px;flex-wrap:wrap">
@@ -845,9 +868,9 @@ async function renderTonight(host = view) {
   if (p.dur === 'ep') list = list.filter((i) => i.type === 'tv');
   else if (p.dur) list = list.filter((i) => i.type === 'movie' && (!i.runtime || i.runtime <= Number(p.dur)));
   if (p.kids) list = list.filter((i) => kidsTheme.test(new Set(i.genres || []), i.keywords || []));
-  // Note TMDB + un peu de hasard (stable tant qu'on ne relance pas)
+  // Affinité avec mes goûts + un peu de hasard (stable tant qu'on ne relance pas)
   const rnd = (i) => { const x = Math.sin((i.tmdbId + 1) * 9301 * tonightSeed) * 10000; return x - Math.floor(x); };
-  list.sort((a, b) => ((b.tmdbRating || 6) + rnd(b) * 3) - ((a.tmdbRating || 6) + rnd(a) * 3));
+  list.sort((a, b) => (matchOf(b).pct + rnd(b) * 45) - (matchOf(a).pct + rnd(a) * 45));
 
   const picks = [];
   for (const it of list.slice(0, 30)) {
@@ -871,6 +894,7 @@ async function renderTonight(host = view) {
         <b>${esc(it.title)}</b>
         <span>${esc([it.year, it.type === 'tv' ? (it.episodeRuntime ? `épisodes de ${it.episodeRuntime} min` : 'Série') : runtime(it.runtime), (it.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(' · '))}</span>
         ${it.tmdbRating ? `<span class="tm">TMDB ${String(it.tmdbRating).replace('.', ',')}</span>` : ''}
+        <span class="tm">${matchOf(it).pct} % pour vous</span>
         <div class="where">${on.length ? `✅ Sur ${esc(on.join(', '))}` : names.length ? `Sur ${esc(names.slice(0, 2).join(', '))}` : 'Pas en streaming inclus'}</div>
       </div>
     </a>`).join('');
@@ -880,17 +904,16 @@ function platformsPanelHTML() {
   const mine = myPlatforms();
   return `<div class="panel">
       <h3>Mes plateformes</h3>
-      <p>Cochez vos abonnements : l’écran « Ce soir » pourra ne proposer que ce que vous pouvez regarder.</p>
-      <div class="opts" id="platOpts">${PLATFORMS.map(([id, label]) => `<button data-v="${id}" class="${mine.has(id) ? 'on' : ''}">${label}</button>`).join('')}</div>
+      <p>Cochez vos abonnements : « Ce soir » et « Pour moi » pourront ne proposer que ce que vous pouvez regarder.</p>
+      <div class="opts pills" id="platOpts">${PLATFORMS.map(([id, label]) => `<button data-v="${id}" class="${mine.has(id) ? 'on' : ''}">${label}</button>`).join('')}</div>
     </div>`;
 }
 function bindPlatformsPanel() {
   $('#platOpts').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    const mine = myPlatforms();
-    mine.has(b.dataset.v) ? mine.delete(b.dataset.v) : mine.add(b.dataset.v);
-    localStorage.setItem('mm-platforms', JSON.stringify([...mine]));
-    b.classList.toggle('on', mine.has(b.dataset.v));
+    const on = !myPlatforms().has(b.dataset.v);
+    cfg.set('plat:' + b.dataset.v, on ? 1 : 0);
+    b.classList.toggle('on', on);
   };
 }
 
@@ -1068,15 +1091,16 @@ const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['top', '🏆 Top'], ['quiz', '�
 function renderBonus(params) {
   const p = listPrefs('bonus');
   const s = params.get('s');
-  if (s && BONUS_TABS.some(([v]) => v === s)) p.tab = s;
-  p.tab ||= 'sagas';
+  const tabs = shownOf(BONUS_TABS, 'bonusOff');
+  if (s && tabs.some(([v]) => v === s)) p.tab = s;
+  if (!tabs.some(([v]) => v === p.tab)) p.tab = tabs[0][0];
   view.innerHTML = `
-    <div class="seg big" id="bonusTabs" style="margin-bottom:14px">${BONUS_TABS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
+    <div class="seg big" id="bonusTabs" style="margin-bottom:14px">${tabs.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
     <div id="bonusBody"></div>`;
   $$('#bonusTabs button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.tab));
   const go = (v) => { p.tab = v; savePrefs(); renderBonus(new URLSearchParams()); };
   $('#bonusTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.v); };
-  swipeTabs(BONUS_TABS.map(([v]) => v), () => p.tab, go);
+  swipeTabs(tabs.map(([v]) => v), () => p.tab, go);
   const body = $('#bonusBody');
   if (p.tab === 'lot') return renderLot(new URLSearchParams(), body);
   if (p.tab === 'soir') return renderTonight(body);
@@ -1570,11 +1594,14 @@ async function backgroundRefresh(list) {
   try { await pool(stale, 3, refreshItem); } finally { refreshing = false; }
 }
 
+// Définition des affiches selon la taille choisie
+const cardSize = () => ({ l: 'w500', xl: 'w780' }[cfg.get('posters')] || 'w342');
+
 function emptyHTML(icon, title, text) {
   return `<div class="empty"><div class="big">${icon}</div><h2>${title}</h2><p>${text}</p></div>`;
 }
 
-function cardHTML(i) {
+function cardHTML(i, opts) {
   const sub = [i.year, i.type === 'movie' && i.runtime ? runtime(i.runtime) : typeLabel(i.type)].filter(Boolean).join(' · ');
   let badge = '';
   if (i.myRating) badge = `<span class="badge">★ ${fmtRating(i.myRating)}</span>`;
@@ -1585,7 +1612,7 @@ function cardHTML(i) {
     next = `<span class="badge next">S${i.nextEpisode.season}E${i.nextEpisode.episode} · ${fmtDate(i.nextEpisode.date, { day: 'numeric', month: 'short' })}</span>`;
   }
   return `<a class="card" href="#/fiche/${i.type}/${i.tmdbId}">
-    <div class="poster">${i.poster ? `<img src="${img(i.poster)}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(i.title)}</div>`}${badge}${next}</div>
+    <div class="poster">${i.poster ? `<img src="${img(i.poster, cardSize())}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(i.title)}</div>`}${badge}${next || (opts?.match ? `<span class="badge match">${matchOf(i).pct} %</span>` : '')}</div>
     <div class="t">${esc(i.title)}</div><div class="s">${esc(sub)}</div></a>`;
 }
 
@@ -1596,7 +1623,7 @@ function remoteCardHTML(r, extra = '') {
   const badge = inBase ? `<span class="badge left">${inBase.status === 'seen' ? '✓ Vu' : 'À voir'}</span>` : '';
   const rating = r.rating ? `<span class="badge tmdb">${Number(r.rating).toFixed(1)}</span>` : '';
   return `<a class="card" href="#/fiche/${r.type}/${r.tmdbId}">
-    <div class="poster">${r.poster ? `<img src="${img(r.poster)}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(r.title)}</div>`}${badge}${rating}</div>
+    <div class="poster">${r.poster ? `<img src="${img(r.poster, cardSize())}" alt="" loading="lazy" decoding="async">` : `<div class="ph">${esc(r.title)}</div>`}${badge}${rating}</div>
     <div class="t">${esc(r.title)}</div><div class="s">${esc(sub)}</div>${extra}</a>`;
 }
 
@@ -1752,7 +1779,7 @@ function renderConfirmStep(r, forceStatus) {
 const previewCache = new Map();
 
 async function renderDetail(type, tmdbId) {
-  if (!['movie', 'tv'].includes(type) || !tmdbId) { location.hash = '#/vu'; return; }
+  if (!['movie', 'tv'].includes(type) || !tmdbId) { location.hash = homeHash(); return; }
   const id = db.keyOf(type, tmdbId);
   let item = db.get(id);
   $('#pageTitle').textContent = item?.title || '';
@@ -1782,6 +1809,7 @@ async function renderDetail(type, tmdbId) {
 function paintDetail(it, inBase, { keepScroll = false } = {}) {
   const y = window.scrollY;
   const isTv = it.type === 'tv';
+  const off = new Set(cfg.get('ficheOff')); // rubriques masquées dans « Personnaliser »
   const meta = [
     it.year,
     isTv ? (it.seasons ? `${it.seasons} saison${it.seasons > 1 ? 's' : ''}` : '') : runtime(it.runtime),
@@ -1848,6 +1876,8 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
         <input type="date" id="watchedAt" value="${esc(it.watchedAt || '')}" max="${today()}" style="width:auto;flex:1"></div>
     </div>` : ''}
 
+    ${off.has('affin') ? '' : affinityHTML(it)}
+
     ${nextHTML}
 
     <div class="dsec" id="whereSec" hidden></div>
@@ -1859,15 +1889,15 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
       ${it.tagline ? `<p class="tagline">${esc(it.tagline)}</p>` : ''}
       <p class="overview">${esc(it.overview || 'Pas de résumé disponible.')}</p>
       ${(it.genres || []).length ? `<div class="chips mt">${it.genres.map((g) => `<span class="chip genre">${esc(g)}</span>`).join('')}</div>` : ''}
-      <details class="more" id="moreSec"><summary>Plus d’infos <small>(touchez pour déplier)</small></summary><div class="more-body" id="moreBody"></div></details>
+      ${off.has('more') ? '' : '<details class="more" id="moreSec"><summary>Plus d’infos <small>(touchez pour déplier)</small></summary><div class="more-body" id="moreBody"></div></details>'}
     </div>
 
     ${(it.directors || []).length ? `<div class="dsec"><h3>${isTv ? 'Création' : 'Réalisation'}</h3><div class="chips">${people(it.directors)}</div></div>` : ''}
 
-    ${(it.composers || []).length ? `<div class="dsec"><h3>Musique</h3><div class="chips">${people(it.composers)}</div><p class="hint" style="margin:6px 0 0;font-size:12px">Touchez un nom pour voir les autres films dont il a fait la musique.</p></div>` : ''}
-    ${(it.writers || []).length ? `<div class="dsec"><h3>Scénario</h3><div class="chips">${people(it.writers)}</div></div>` : ''}
+    ${!off.has('music') && (it.composers || []).length ? `<div class="dsec"><h3>Musique</h3><div class="chips">${people(it.composers)}</div><p class="hint" style="margin:6px 0 0;font-size:12px">Touchez un nom pour voir les autres films dont il a fait la musique.</p></div>` : ''}
+    ${!off.has('writers') && (it.writers || []).length ? `<div class="dsec"><h3>Scénario</h3><div class="chips">${people(it.writers)}</div></div>` : ''}
 
-    ${(it.cast || []).length ? `<div class="dsec"><h3>Acteurs principaux</h3><div class="cast">
+    ${!off.has('cast') && (it.cast || []).length ? `<div class="dsec"><h3>Acteurs principaux</h3><div class="cast">
       ${it.cast.map((c) => `<a class="person" href="#/personne/${c.id}">
         <div class="ph">${c.profile ? `<img src="${img(c.profile, 'w185')}" alt="" loading="lazy">` : initials(c.name)}</div>
         <b>${esc(c.name)}</b><span>${esc(c.character)}</span></a>`).join('')}
@@ -1875,9 +1905,9 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
 
     ${isTv && it.networks?.length ? `<div class="dsec"><h3>Diffusion</h3><p style="margin:0">${esc(it.networks.join(', '))}</p></div>` : ''}
 
-    ${it.collection ? `<div class="dsec"><h3>Saga</h3><a class="btn ghost block" href="#/lot?collection=${it.collection.id}">🎞️ ${esc(it.collection.name)} : voir et ajouter toute la saga</a></div>` : ''}
+    ${it.collection && !off.has('saga') ? `<div class="dsec"><h3>Saga</h3><a class="btn ghost block" href="#/lot?collection=${it.collection.id}">🎞️ ${esc(it.collection.name)} : voir et ajouter toute la saga</a></div>` : ''}
 
-    <div class="dsec" id="recoSec"><h3>Si vous avez aimé</h3><div class="spinner"></div></div>
+    ${off.has('similar') ? '' : '<div class="dsec" id="recoSec"><h3>Si vous avez aimé</h3><div class="spinner"></div></div>'}
 
     <div class="dsec actions" style="margin-top:28px">
       <a class="btn ghost" href="https://www.themoviedb.org/${it.type}/${it.tmdbId}" target="_blank" rel="noopener">Voir sur TMDB</a>
@@ -1892,7 +1922,7 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
   currentTrailer = null;
   detailSwipe(it);
   $('#shareBtn').onclick = () => shareItem(db.get(it.id) || it);
-  $('#moreSec').addEventListener('toggle', (e) => {
+  $('#moreSec')?.addEventListener('toggle', (e) => {
     if (e.target.open && !e.target.dataset.loaded) { e.target.dataset.loaded = '1'; loadMoreInfo(it, $('#moreBody')); }
   });
   $$('.flags .flag').forEach((b) => b.onclick = async () => {
@@ -1945,7 +1975,7 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
       if (!confirm(`Retirer « ${it.title} » de votre liste ?`)) return;
       await db.remove(it.id);
       toast('Titre retiré');
-      history.length > 1 ? history.back() : (location.hash = '#/vu');
+      history.length > 1 ? history.back() : (location.hash = homeHash());
     };
   } else {
     $$('[data-add]').forEach((b) => b.onclick = async () => {
@@ -1973,12 +2003,12 @@ function paintDetail(it, inBase, { keepScroll = false } = {}) {
   }
 
   // --- Où regarder, bandes-annonces, épisodes
-  loadWhere(it);
-  loadTrailers(it);
-  if (isTv) loadEpisodes(it);
+  if (!off.has('where')) loadWhere(it);
+  if (!off.has('trailers')) loadTrailers(it);
+  if (isTv && !off.has('episodes')) loadEpisodes(it);
 
   // --- Recommandations
-  recommendations(it.type, it.tmdbId).then((list) => {
+  if (!off.has('similar')) recommendations(it.type, it.tmdbId).then((list) => {
     const sec = $('#recoSec');
     if (!sec) return;
     const items = list.filter((r) => r.poster).slice(0, 15);
@@ -2133,19 +2163,21 @@ const DEPT = { Acting: 'Acteur / actrice', Directing: 'Réalisation', Writing: '
 // ======================================================================
 // Prochaines sorties
 // ======================================================================
+const SORTIES_TABS = [['mine', 'Mes titres'], ['cinema', 'Au cinéma'], ['stream', 'En streaming']];
 async function renderUpcoming() {
   const p = listPrefs('sorties');
-  p.tab ||= 'mine';
+  const tabs = shownOf(SORTIES_TABS, 'sortiesOff');
+  if (!tabs.some(([v]) => v === p.tab)) p.tab = tabs[0][0];
   view.innerHTML = `
     <div class="seg big" id="soTabs" style="margin-bottom:10px">
-      <button data-v="mine">Mes titres</button><button data-v="cinema">Au cinéma</button><button data-v="stream">En streaming</button>
+      ${tabs.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}
     </div>
     <div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="chip toggle ${p.themes ? 'on' : ''}" id="soTheme">🎭 Par thème</button></div>
     <div id="soBody"></div>`;
   $$('#soTabs button').forEach((b) => b.classList.toggle('on', b.dataset.v === p.tab));
   $('#soTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { p.tab = b.dataset.v; savePrefs(); renderUpcoming(); } };
   $('#soTheme').onclick = () => { p.themes = !p.themes; savePrefs(); renderUpcoming(); };
-  swipeTabs(['mine', 'cinema', 'stream'], () => p.tab, (v) => { p.tab = v; savePrefs(); renderUpcoming(); });
+  swipeTabs(tabs.map(([v]) => v), () => p.tab, (v) => { p.tab = v; savePrefs(); renderUpcoming(); });
   const body = $('#soBody');
   if (p.tab === 'mine') return upcomingMine(body, p);
   body.innerHTML = '<div class="spinner"></div>';
@@ -2231,105 +2263,464 @@ async function upcomingMine(body, p) {
 }
 
 // ======================================================================
-// Suggestions
+// Personnalisation : application des réglages (voir js/config.js)
 // ======================================================================
-const dismissed = new Set(JSON.parse(localStorage.getItem('mm-dismissed') || '[]'));
-let sugCache = null;
+// Rubriques encore affichées ; si tout est masqué, on garde la première.
+function shownOf(tabs, key) {
+  const off = cfg.get(key);
+  const on = tabs.filter(([v]) => !off.includes(v));
+  return on.length ? on : tabs.slice(0, 1);
+}
 
-async function renderSuggestions(force = false) {
-  const p = listPrefs('sug');
-  view.innerHTML = `
-    <div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <div class="seg" id="sugSeg"><button data-v="all">Tous</button><button data-v="movie">Films</button><button data-v="tv">Séries</button></div>
-      <div class="row" style="gap:6px"><button class="chip toggle ${p.themes ? 'on' : ''}" id="sugTheme">🎭 Par thème</button>
-      <button class="btn ghost small" id="sugRefresh">Actualiser</button></div>
-    </div>
-    <a class="tonight-btn" href="#/ce-soir">🌙 Que regarder ce soir ?</a>
-    <p class="hint" id="sugHint"></p>
-    <div id="sugGrid"><div class="spinner"></div></div>`;
-  $$('#sugSeg button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.v === p.type);
-    b.onclick = () => { p.type = b.dataset.v; savePrefs(); $$('#sugSeg button').forEach((x) => x.classList.toggle('on', x === b)); paintSug(); };
-  });
-  $('#sugRefresh').onclick = () => { sugCache = null; renderSuggestions(true); };
-  swipeTabs(['all', 'movie', 'tv'], () => p.type || 'all', (v) => $(`#sugSeg button[data-v="${v}"]`)?.click());
-  $('#sugTheme').onclick = (e) => { p.themes = !p.themes; savePrefs(); e.currentTarget.classList.toggle('on', p.themes); paintSug(); };
-  let gmap = {};
-  genreNames().then((m) => { gmap = m; if (p.themes) paintSug(); });
-
-  const all = db.all();
-  // Graines : ce que vous avez le mieux noté, sinon vos derniers « vus », sinon vos « à voir »
-  let seeds = all.filter((i) => i.status === 'seen' && i.myRating >= 4).sort((a, b) => b.myRating - a.myRating || (b.updatedAt || 0) - (a.updatedAt || 0));
-  let why = 'Basé sur les titres que vous avez notés 4 ou 5 étoiles.';
-  if (seeds.length < 3) {
-    const more = all.filter((i) => i.status === 'seen' && !seeds.includes(i) && !(i.myRating && i.myRating < 3)).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
-    seeds = seeds.concat(more);
-    why = 'Basé sur vos titres vus. Notez-les pour des suggestions plus fines.';
+// Affichage et tri « à l'ouverture » des listes ; « last » = garder le dernier utilisé.
+function applyListDefaults() {
+  for (const [key, suffix] of [['seen', 'Seen'], ['towatch', 'Towatch']]) {
+    const p = listPrefs(key), v = cfg.get('view' + suffix), s = cfg.get('sort' + suffix);
+    if (v !== 'last') p.view = v;
+    if (s !== 'last' && SORTS[s] && p.sort !== s) { p.sort = s; p.dir = SORTS[s].dir; }
   }
-  if (!seeds.length) { seeds = all.filter((i) => i.status === 'towatch'); why = 'Basé sur votre liste à voir.'; }
-  seeds = seeds.slice(0, 12);
+  savePrefs();
+}
 
-  const sig = seeds.map((s) => s.id).join(',');
-  if (!force && sugCache?.sig === sig) { $('#sugHint').textContent = sugCache.why; paintSug(); return; }
+// Un réglage a changé ici ou sur un autre appareil : on l'applique tout de suite.
+cfg.onChange((keys) => {
+  cfg.applyLook();
+  applyTabs();
+  if (keys.some((k) => !cfg.isAppearance(k))) profileMemo = null;
+  if (keys.some((k) => /^(view|sort)(Seen|Towatch)$/.test(k))) applyListDefaults();
+  if (currentRoute === 'vu' || currentRoute === 'a-voir') updateGrid?.();
+  else if (currentRoute === 'perso') paintCustomize?.();
+  else if (currentRoute === 'gouts') paintTaste?.();
+});
 
-  try {
-    let scored;
-    if (!seeds.length) {
-      const d = await tmdb('/trending/all/week');
-      why = 'Votre base est vide : voici les titres populaires de la semaine.';
-      scored = (d.results || []).filter((r) => r.media_type === 'movie' || r.media_type === 'tv').map((r) => ({
-        tmdbId: r.id, type: r.media_type, title: r.title || r.name, year: (r.release_date || r.first_air_date || '').slice(0, 4),
-        poster: r.poster_path, rating: r.vote_average, genreIds: r.genre_ids || [], because: [],
-      }));
-    } else {
-      const lists = await pool(seeds, 4, (s) => recommendations(s.type, s.tmdbId));
-      const map = new Map();
-      lists.forEach((list, k) => {
-        const seed = seeds[k];
-        const w = seed.myRating ? seed.myRating / 5 : 0.7;
-        (list || []).forEach((r, rank) => {
-          const key = db.keyOf(r.type, r.tmdbId);
-          if (db.has(key) || !r.poster) return;
-          const cur = map.get(key) || { ...r, score: 0, because: [] };
-          cur.score += w * (1 / Math.sqrt(rank + 1)) + (r.rating || 0) / 100;
-          if (!cur.because.includes(seed.title)) cur.because.push(seed.title);
-          map.set(key, cur);
-        });
-      });
-      scored = [...map.values()].sort((a, b) => b.score - a.score);
+// ======================================================================
+// Écran « Personnaliser »
+// ======================================================================
+const FICHE_PARTS = [
+  ['affin', 'Pourquoi ça peut vous plaire'], ['where', 'Où regarder'], ['trailers', 'Bandes-annonces'], ['episodes', 'Épisodes (séries)'],
+  ['more', 'Plus d’infos (Wikipédia, budget…)'], ['music', 'Musique'], ['writers', 'Scénario'], ['cast', 'Acteurs principaux'],
+  ['saga', 'Saga'], ['similar', 'Si vous avez aimé'],
+];
+const VIEW_NAMES = [['last', 'Le dernier utilisé'], ['grid', 'Affiches'], ['list', 'Liste'], ['flow', 'Carrousel'], ['themes', 'Par thème']];
+let paintCustomize = null;
+
+const switchHTML = (attr, on, label, hint = '', disabled = false) =>
+  `<label class="switch"><span>${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</span><input type="checkbox" role="switch" ${attr} ${on ? 'checked' : ''} ${disabled ? 'disabled' : ''}></label>`;
+const segHTML = (key, list) => `<div class="seg big" data-seg="${key}">${list.map(([v, l]) => `<button data-v="${v}" class="${cfg.get(key) === v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+const selectHTML = (key, list) => `<select class="select" data-sel="${key}">${list.map(([v, l]) => `<option value="${v}" ${cfg.get(key) === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+
+function renderCustomize() {
+  $('#pageTitle').textContent = 'Personnaliser';
+  view.innerHTML = '<div id="perso"></div>';
+  const box = $('#perso');
+  const sorts = (status) => [['last', 'Le dernier utilisé'], ...Object.entries(SORTS).filter(([, s]) => !s.only || s.only === status).map(([k, s]) => [k, s.label])];
+  const parts = (title, hint, key, list) => {
+    const shown = shownOf(list, key).length;
+    return `<div class="panel"><h3>${title}</h3><p>${hint}</p>${list.map(([v, l]) => {
+      const on = !cfg.get(key).includes(v);
+      return switchHTML(`data-off="${key}" data-v="${v}"`, on, l, '', on && shown === 1 && key !== 'ficheOff');
+    }).join('')}</div>`;
+  };
+
+  paintCustomize = () => {
+    if (!box.isConnected) return;
+    const samples = db.all().filter((i) => i.poster).sort((a, b) => (b.myRating || 0) - (a.myRating || 0) || (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 8);
+    const order = cfg.tabOrder(), visible = cfg.visibleTabs(), home = cfg.homeTab();
+    box.innerHTML = `
+      <div class="panel">
+        <h3>Couleurs</h3>
+        <h4>Ambiance</h4>
+        <div class="looks">${cfg.LOOKS.map(([v, l]) => `<button class="look ${cfg.get('look') === v ? 'on' : ''}" data-look-v="${v}" aria-pressed="${cfg.get('look') === v}"><span><em ${v === 'auto' ? 'class="half"' : `data-look="${v}"`}><i></i><i></i></em></span>${l}</button>`).join('')}</div>
+        ${cfg.get('look') === 'auto' ? '<p class="hint mt" style="margin-bottom:0">Clair ou Nuit, selon le réglage de votre appareil.</p>' : ''}
+        <h4>Couleur principale</h4>
+        <div class="accents">${cfg.ACCENTS.map(([v, l]) => `<button class="accent ${cfg.get('accent') === v ? 'on' : ''}" data-accent="${v}" aria-label="${l}" title="${l}" aria-pressed="${cfg.get('accent') === v}">${cfg.get('accent') === v ? '✓' : ''}</button>`).join('')}</div>
+      </div>
+
+      <div class="panel">
+        <h3>Affiches</h3>
+        <h4>Taille</h4>
+        ${segHTML('posters', cfg.POSTERS)}
+        ${samples.length ? `<div class="preview" aria-hidden="true" inert>${samples.map((i) => cardHTML(i)).join('')}</div>` : ''}
+        <div class="mt">
+        ${switchHTML('data-bool="titles"', cfg.get('titles'), 'Titre sous l’affiche')}
+        ${switchHTML('data-bool="badges"', cfg.get('badges'), 'Note sur l’affiche')}
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Accueil et onglets</h3>
+        <h4>Page d’accueil</h4>
+        <select class="select" data-sel="home">${visible.map((id) => `<option value="${id}" ${home === id ? 'selected' : ''}>${esc(TAB_NAMES[id])}</option>`).join('')}</select>
+        <h4>Onglets du bas : ordre et affichage</h4>
+        <div class="tabrows">${order.map((id, k) => `<div class="tabrow">
+          <button class="mv" data-mv="-1" data-id="${id}" aria-label="Avancer ${esc(TAB_NAMES[id])}" ${k ? '' : 'disabled'}>${ICON.up}</button>
+          <button class="mv" data-mv="1" data-id="${id}" aria-label="Reculer ${esc(TAB_NAMES[id])}" ${k < order.length - 1 ? '' : 'disabled'}>${ICON.down}</button>
+          ${switchHTML(`data-tabon="${id}"`, visible.includes(id), TAB_NAMES[id], '', visible.length === 1 && visible.includes(id))}
+        </div>`).join('')}</div>
+      </div>
+
+      <div class="panel">
+        <h3>Listes à l’ouverture</h3>
+        <p>Choisissez comment vos listes s’affichent quand vous ouvrez l’appli.</p>
+        <div class="sel2">
+          <label>« Vu » : affichage ${selectHTML('viewSeen', VIEW_NAMES)}</label>
+          <label>« Vu » : tri ${selectHTML('sortSeen', sorts('seen'))}</label>
+          <label>« À voir » : affichage ${selectHTML('viewTowatch', VIEW_NAMES)}</label>
+          <label>« À voir » : tri ${selectHTML('sortTowatch', sorts('towatch'))}</label>
+        </div>
+        <div class="mt">${switchHTML('data-bool="quick"', cfg.get('quick'), 'Boutons « Ce soir » et « Ajout rapide » dans « À voir »')}</div>
+      </div>
+
+      ${parts('Rubriques des fiches', 'Décochez ce que vous ne regardez jamais.', 'ficheOff', FICHE_PARTS)}
+      ${parts('Rubriques de « Sorties »', 'Au moins une reste affichée.', 'sortiesOff', SORTIES_TABS)}
+      ${parts('Rubriques de « Bonus »', 'Au moins une reste affichée.', 'bonusOff', BONUS_TABS)}
+
+      <div class="panel">
+        <h3>Partage entre appareils</h3>
+        ${sync.key ? '' : '<p>La synchro n’est pas activée sur cet appareil : ces réglages restent ici. Activez-la dans <a href="#/reglages">Réglages</a>.</p>'}
+        ${switchHTML('data-sync', !cfg.localOnly(), 'Même apparence sur tous mes appareils', 'Désactivez pour garder des réglages propres à cet appareil. Vos goûts et plateformes restent partagés.')}
+        <button class="btn ghost small mt" style="width:100%" id="persoReset" ${cfg.isCustomized() ? '' : 'disabled'}>Revenir à l’apparence d’origine</button>
+      </div>`;
+  };
+  paintCustomize();
+
+  // Après un changement l'écran est redessiné : on rend le focus au même bouton (clavier).
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    let again = '';
+    if (d.lookV) { cfg.set('look', d.lookV); again = `[data-look-v="${d.lookV}"]`; }
+    else if (d.accent) { cfg.set('accent', d.accent); again = `.accent[data-accent="${d.accent}"]`; }
+    else if (d.mv) {
+      const o = cfg.tabOrder(), k = o.indexOf(d.id), j = k + Number(d.mv);
+      if (j < 0 || j >= o.length) return;
+      [o[k], o[j]] = [o[j], o[k]];
+      cfg.set('tabs', o);
+      again = `.mv[data-id="${d.id}"][data-mv="${d.mv}"]`;
+    } else if (b.closest('[data-seg]')) { const k = b.closest('[data-seg]').dataset.seg; cfg.set(k, d.v); again = `[data-seg="${k}"] [data-v="${d.v}"]`; }
+    else if (b.id === 'persoReset') {
+      if (!confirm('Revenir à l’apparence d’origine ? Vos titres, vos notes et vos goûts ne changent pas.')) return;
+      cfg.resetAppearance();
+      toast('Apparence d’origine rétablie');
     }
-    sugCache = { sig, why, list: scored };
-    if (currentRoute !== 'pour-moi') return;
-    $('#sugHint').textContent = why;
-    paintSug();
-  } catch (e) {
-    $('#sugGrid').innerHTML = `<div class="error">Suggestions indisponibles : ${esc(e.message)}</div>`;
+    if (again) $(again, box)?.focus({ preventScroll: true });
+  });
+  box.addEventListener('change', (e) => {
+    const t = e.target, d = t.dataset;
+    let again = '';
+    if (d.sel) { cfg.set(d.sel, t.value); again = `[data-sel="${d.sel}"]`; }
+    else if (d.bool) { cfg.set(d.bool, t.checked); again = `[data-bool="${d.bool}"]`; }
+    else if (d.off) { cfg.toggleIn(d.off, d.v); again = `[data-off="${d.off}"][data-v="${d.v}"]`; }
+    else if (d.tabon) { cfg.toggleIn('tabsOff', d.tabon); again = `[data-tabon="${d.tabon}"]`; }
+    else if ('sync' in d) { cfg.setLocalOnly(!t.checked); if (t.checked) syncNow(); toast(t.checked ? 'Apparence partagée entre vos appareils' : 'Apparence propre à cet appareil'); }
+    if (again) $(again, box)?.focus({ preventScroll: true });
+  });
+}
+
+// ======================================================================
+// Profil de goûts (calculs dans js/taste.js)
+// ======================================================================
+let profileMemo = null, matchMemo = new Map();
+db.onChange(() => { profileMemo = null; });
+
+const adjustments = () => {
+  const out = { genre: {}, person: {}, topic: {} };
+  for (const k of cfg.ids('adj:')) { const m = k.match(/^(genre|person|topic):(.+)$/); if (m) out[m[1]][m[2]] = cfg.get('adj:' + k); }
+  return out;
+};
+function myProfile() {
+  if (!profileMemo) { profileMemo = buildProfile(db.all(), adjustments()); matchMemo = new Map(); }
+  return profileMemo;
+}
+// Affinité d'un titre dont on a la fiche complète (gardée en mémoire tant que rien ne change)
+function matchOf(it) {
+  const prof = myProfile();
+  const id = db.keyOf(it.type, it.tmdbId);
+  if (!matchMemo.has(id)) matchMemo.set(id, match(prof, it, { seeds: it.near || nearOf(id), mode: cfg.get('sugMode') }));
+  return matchMemo.get(id);
+}
+const nearOf = (id) => sugCache?.list.find((r) => db.keyOf(r.type, r.tmdbId) === id)?.near || [];
+const profileReady = () => myProfile().seen >= 3;
+
+// Encadré de la fiche, pour les titres pas encore vus
+function affinityHTML(it) {
+  if (db.get(it.id || db.keyOf(it.type, it.tmdbId))?.status === 'seen' || !profileReady()) return '';
+  const m = matchOf(it);
+  const reasons = m.reasons.slice(0, 4).map((r) => r.text);
+  return `<div class="dsec"><h3>Pour vous</h3><div class="affin"><b>${m.pct} %</b><div>
+    <ul>${reasons.length ? reasons.map((t) => `<li>${esc(t)}</li>`).join('') : '<li>Peu de points communs avec ce que vous avez aimé jusqu’ici.</li>'}</ul>
+    <a href="#/gouts">Estimation d’après mon profil de goûts</a></div></div></div>`;
+}
+
+const ROLE_NAMES = { director: 'Réalisation', actor: 'Acteurs', writer: 'Scénario', composer: 'Musique' };
+const SUG_MODES = [['safe', 'Valeurs sûres'], ['balanced', 'Équilibré'], ['discover', 'Découverte']];
+const SUG_HINTS = {
+  safe: 'Des titres connus et bien notés, très proches de ce que vous aimez.',
+  balanced: 'Un mélange de vos goûts, de bonnes notes et de quelques surprises.',
+  discover: 'Des titres moins connus, plus loin de vos habitudes.',
+};
+let paintTaste = null;
+
+function renderTaste() {
+  $('#pageTitle').textContent = 'Mon profil de goûts';
+  view.innerHTML = '<div id="gouts"></div>';
+  const box = $('#gouts');
+  const open = new Set(); // listes dépliées
+
+  paintTaste = () => {
+    if (!box.isConnected) return;
+    const prof = myProfile();
+    const hidden = cfg.ids('no:');
+    if (!prof.seen && !cfg.ids('adj:').length) {
+      box.innerHTML = emptyHTML('✨', 'Pas encore de profil', 'Ajoutez des films et séries que vous avez vus, et notez-les : votre profil se construit tout seul.');
+      return;
+    }
+    const row = (kind, f) => {
+      const bits = [f.seen ? `${f.seen} vu${f.seen > 1 ? 's' : ''}` : 'pas encore vu', f.avg ? `${fmtAvg(f.avg)} ★ de moyenne` : ''].filter(Boolean);
+      const sub = f.adj === 'never' ? 'Jamais proposé' : bits.join(' · ');
+      const name = f.name || 'Personne';
+      return `<div class="taste ${f.adj === 'never' ? 'never' : ''}">
+        ${kind === 'person' ? `<a class="av" href="#/personne/${f.key}" tabindex="-1" aria-hidden="true">${f.profile ? `<img src="${img(f.profile, 'w185')}" alt="" loading="lazy">` : initials(name)}</a>` : ''}
+        ${kind === 'person' ? `<a class="nm" href="#/personne/${f.key}">` : '<div class="nm">'}<b>${esc(name)}</b><small>${esc(sub)}</small>${kind === 'person' ? '</a>' : '</div>'}
+        <div class="adj" data-kind="${kind}" data-key="${esc(f.key)}">${[['more', '👍', 'Plus souvent'], ['less', '👎', 'Moins souvent'], ['never', '🚫', 'Jamais']].map(([v, ic, l]) =>
+          `<button data-a="${v}" class="${f.adj === v ? 'on' : ''}" aria-pressed="${f.adj === v}" aria-label="${l} : ${esc(name)}" title="${l}">${ic}</button>`).join('')}</div>
+      </div>`;
+    };
+    // Les favoris d'abord, et toujours ceux que vous avez réglés à la main.
+    const list = (id, title, kind, n, opt) => {
+      const all = [...prof[kind].values()].filter((f) => f.name && (f.adj || f.seen >= (opt.min || 1)) && (!opt.role || f.role === opt.role))
+        .sort((a, b) => b.score - a.score || b.seen - a.seen);
+      if (!all.length) return '';
+      const max = open.has(id) ? 60 : n;
+      const shown = all.filter((f, k) => k < max || f.adj);
+      return `<div class="panel"><h3>${title}</h3>${shown.map((f) => row(kind, f)).join('')}
+        ${all.length > n ? `<button class="textbtn" data-more="${id}">${open.has(id) ? 'Voir moins' : `Voir plus (${all.length - n})`}</button>` : ''}</div>`;
+    };
+    const unrated = db.all().filter((i) => i.status === 'seen' && !i.myRating).length;
+    box.innerHTML = `
+      <div class="panel">
+        <h3>Ce que l’appli a compris</h3>
+        <p>Calculé à partir de ${prof.seen} titre${prof.seen > 1 ? 's' : ''} vu${prof.seen > 1 ? 's' : ''}, dont ${prof.rated} noté${prof.rated > 1 ? 's' : ''}.
+        ${unrated ? `Il reste ${unrated} titre${unrated > 1 ? 's' : ''} à noter : plus vous notez, plus c’est juste.` : 'Tout est noté, votre profil est au plus précis.'}</p>
+        ${unrated ? '<button class="btn ghost small" id="toRate">Noter mes titres</button>' : ''}
+        <h4>Style des propositions</h4>
+        ${segHTML('sugMode', SUG_MODES)}
+        <p class="hint" style="margin:8px 0 0">${SUG_HINTS[cfg.get('sugMode')] || ''}</p>
+        <p class="hint" style="margin:14px 0 0">👍 pour en voir plus souvent, 👎 moins souvent, 🚫 jamais. Touchez à nouveau pour annuler.</p>
+      </div>
+      <div class="tastes">
+        ${list('genre', 'Genres', 'genre', 7, {})}
+        ${list('topic', 'Thèmes', 'topic', 7, { min: 2 })}
+        ${list('director', 'Réalisateurs et créateurs', 'person', 6, { role: 'director' })}
+        ${list('actor', 'Acteurs', 'person', 6, { role: 'actor', min: 2 })}
+      </div>
+      ${hidden.length ? `<div class="panel"><h3>Suggestions masquées</h3><p>Vous avez masqué ${hidden.length} suggestion${hidden.length > 1 ? 's' : ''} avec la croix.</p><button class="btn ghost small" id="unhide">Tout réafficher</button></div>` : ''}
+      <a class="btn block" href="#/pour-moi">Voir mes propositions</a>`;
+  };
+  paintTaste();
+  // Les titres ajoutés avec d'anciennes versions n'ont pas encore leurs mots-clés (thèmes).
+  ensureKeywords(db.all(), () => paintTaste?.());
+
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const adj = b.closest('.adj');
+    let again = '';
+    if (adj) {
+      const key = `adj:${adj.dataset.kind}:${adj.dataset.key}`;
+      cfg.set(key, cfg.get(key) === b.dataset.a ? 0 : b.dataset.a);
+      again = `.adj[data-kind="${adj.dataset.kind}"][data-key="${CSS.escape(adj.dataset.key)}"] [data-a="${b.dataset.a}"]`;
+    } else if (b.closest('[data-seg]')) { cfg.set('sugMode', b.dataset.v); again = `[data-seg] [data-v="${b.dataset.v}"]`; }
+    else if (b.dataset.more) { open.has(b.dataset.more) ? open.delete(b.dataset.more) : open.add(b.dataset.more); paintTaste(); again = `[data-more="${b.dataset.more}"]`; }
+    else if (b.id === 'unhide') { cfg.ids('no:').forEach((id) => cfg.set('no:' + id, 0)); toast('Suggestions réaffichées'); }
+    else if (b.id === 'toRate') { Object.assign(listPrefs('seen'), { type: 'all', rating: 'none', genre: '', decade: '', flag: '', dur: '', q: '' }); savePrefs(); location.hash = '#/vu'; }
+    if (again) $(again, box)?.focus({ preventScroll: true });
+  });
+}
+const fmtAvg = (v) => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',');
+
+// ======================================================================
+// « Pour moi » : propositions calculées à partir du profil
+// ======================================================================
+const SUG_KEY = 'mm-sug';
+let sugCache = (() => { try { return JSON.parse(localStorage.getItem(SUG_KEY)); } catch { return null; } })();
+if (sugCache && !Array.isArray(sugCache.list)) sugCache = null;
+let sugBusy = null;
+
+// Empreinte de ce qui influence les propositions : tant qu'elle ne change pas, on garde le calcul du jour.
+function sugSignature() {
+  const s = db.all().filter((i) => i.status === 'seen').map((i) => `${i.id}:${i.myRating || 0}${i.fav ? 'f' : ''}${i.reco ? 'r' : ''}`).sort().join(',')
+    + JSON.stringify(adjustments()) + cfg.get('sugMode');
+  let h = 0;
+  for (let k = 0; k < s.length; k++) h = (h * 31 + s.charCodeAt(k)) | 0;
+  return `${today()}:${h}`;
+}
+
+async function computeSuggestions() {
+  const all = db.all();
+  const prof = myProfile();
+  const mode = cfg.get('sugMode');
+  const sig = sugSignature();
+  const gmap = await genreNames();
+
+  if (!all.length) {
+    const d = await tmdb('/trending/all/week');
+    return { sig, trending: true, list: (d.results || []).filter((r) => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path)
+      .map((r) => ({ ...fromList(r, 'movie'), genres: [], reasons: [], providers: [] })) };
   }
 
-  function paintSug() {
-    if (!sugCache) return;
-    const list = sugCache.list
-      .filter((r) => !dismissed.has(db.keyOf(r.type, r.tmdbId)) && !db.has(db.keyOf(r.type, r.tmdbId)))
-      .filter((r) => p.type === 'all' || r.type === p.type)
-      .slice(0, 40);
-    const grid = $('#sugGrid');
-    if (!list.length) { grid.innerHTML = emptyHTML('✨', 'Pas de suggestion pour le moment', 'Ajoutez et notez quelques titres pour que je puisse vous proposer des idées.'); return; }
-    const card = (r) => remoteCardHTML(r,
-      r.because.length ? `<div class="why">Car vous avez aimé ${esc(r.because.slice(0, 2).join(', '))}</div>` : '')
-      .replace('<div class="poster">', `<div class="poster"><button class="dismiss" data-dismiss="${db.keyOf(r.type, r.tmdbId)}" aria-label="Pas intéressé">✕</button>`);
+  // 1. Points de départ : les titres les plus aimés (à défaut : vus récemment, puis « à voir »)
+  const like = (i) => (i.myRating || 0) + (i.fav ? 1 : 0) + (i.reco ? 0.5 : 0);
+  const seen = all.filter((i) => i.status === 'seen');
+  let seeds = seen.filter((i) => i.myRating >= 4 || i.fav).sort((a, b) => like(b) - like(a) || seenTime(b) - seenTime(a));
+  if (seeds.length < 6) seeds = seeds.concat(seen.filter((i) => !seeds.includes(i) && !(i.myRating && i.myRating < 3)).sort((a, b) => seenTime(b) - seenTime(a)));
+  if (!seeds.length) seeds = all.filter((i) => i.status === 'towatch');
+  // Les meilleurs, plus quelques autres qui changent chaque jour pour renouveler les idées.
+  const day = Math.floor(Date.now() / 86400000);
+  const rest = seeds.slice(9, 60);
+  seeds = seeds.slice(0, 9).concat(rest.length ? Array.from({ length: Math.min(5, rest.length) }, (_, k) => rest[(day * 5 + k) % rest.length]) : []);
+
+  // 2. Titres candidats : proches des titres aimés, des personnes et des genres préférés
+  const cand = new Map();
+  let ok = 0;
+  const add = (r, seed, who) => {
+    const key = db.keyOf(r.type, r.tmdbId);
+    if (db.has(key) || !r.poster) return;
+    const genres = r.genres || (r.genreIds || []).map((g) => gmap[g]).filter(Boolean);
+    const cur = cand.get(key) || { ...r, genres, seeds: [] };
+    if (seed && !cur.seeds.some((x) => x.title === seed.title)) cur.seeds.push(seed);
+    // La fiche complète n'est pas encore connue : on note au moins la personne qui a mené à ce titre.
+    if (who) cur[who.as] = [...(cur[who.as] || []), who.p];
+    cand.set(key, cur);
+  };
+  const people = [...top(prof, 'person', 4, { role: 'director' }), ...top(prof, 'person', 4, { role: 'actor', min: 2 })];
+  const minVotes = { safe: 1500, balanced: 400, discover: 150 }[mode] || 400;
+  const inv = {};
+  for (const [id, name] of Object.entries(gmap)) for (const g of normGenres([name])) (inv[g] ||= []).push(id);
+  const favGenres = top(prof, 'genre', 3, { min: 2 });
+  const jobs = [
+    ...seeds.map((s) => async () => {
+      const w = s.myRating ? s.myRating / 5 : s.fav ? 0.9 : 0.55;
+      (await recommendations(s.type, s.tmdbId)).forEach((r, rank) => add(r, { title: s.title, r: s.myRating || 0, fav: !!s.fav, w: w / Math.sqrt(1 + rank / 3) }));
+    }),
+    ...people.map((f) => async () => {
+      const p = await person(Number(f.key));
+      const g = p.groups.filter((x) => (f.role === 'director' ? x.key === 'directing' || x.key === 'creator' : x.key === 'acting')).flatMap((x) => x.items);
+      g.filter((w) => w.date && w.date <= today() && w.votes >= minVotes / 2 && w.rating >= 6).sort((a, b) => b.rating - a.rating).slice(0, 12)
+        .forEach((w) => add(w, null, { as: f.role === 'director' ? 'directors' : 'cast', p: { id: Number(f.key), name: f.name } }));
+    }),
+    ...favGenres.flatMap((f) => ['movie', 'tv'].map((type) => async () => {
+      const ids = (inv[f.key] || []).join('|');
+      if (!ids) return;
+      const page = mode === 'safe' ? 1 : 1 + (day % 3);
+      const d = await tmdb(`/discover/${type}`, { with_genres: ids, sort_by: 'vote_average.desc', 'vote_count.gte': String(type === 'tv' ? Math.round(minVotes / 2) : minVotes), page: String(page), ...(type === 'tv' ? { without_genres: '10767,10763' } : {}) });
+      (d.results || []).forEach((r) => add(fromList(r, type)));
+    })),
+  ];
+  await pool(jobs, 5, async (job) => { await job(); ok++; });
+  if (!ok) throw new Error(navigator.onLine ? 'TMDB ne répond pas' : 'vous êtes hors ligne');
+
+  // 3. Premier tri rapide, puis fiche complète (acteurs, thèmes, plateformes) pour les plus prometteurs
+  for (const r of cand.values()) r.seeds = r.seeds.sort((a, b) => b.w - a.w).slice(0, 4);
+  const quick = [...cand.values()].map((r) => ({ ...r, m: match(prof, r, { seeds: r.seeds, mode }) })).filter((r) => !r.m.blocked);
+  const pickBest = (type, n) => diversify(quick.filter((r) => r.type === type), n);
+  const short = [...pickBest('movie', 34), ...pickBest('tv', 22)];
+  const full = await pool(short, 6, async (r) => {
+    const key = db.keyOf(r.type, r.tmdbId);
+    let d = previewCache.get(key);
+    if (!d?.providers) previewCache.set(key, d = await details(r.type, r.tmdbId, { providers: true }));
+    return { ...r, genres: d.genres, providers: d.providers, m: match(prof, d, { seeds: r.seeds, mode }) };
+  });
+  const list = short.map((r, k) => full[k] || r).filter((r) => !r.m.blocked);
+  const slim = (r) => ({
+    tmdbId: r.tmdbId, type: r.type, title: r.title, year: r.year, poster: r.poster, rating: r.rating,
+    genres: r.genres, providers: r.providers || null, pct: r.m.pct, reasons: r.m.reasons.slice(0, 3).map((x) => x.text), near: r.seeds,
+  });
+  // On ne montre pas ce qui vous correspond peu, sauf s'il n'y a presque rien d'autre.
+  const good = list.filter((r) => r.m.pct >= 50);
+  return { sig, list: diversify(good.length >= 12 ? good : list, 60).map(slim) };
+}
+
+async function renderSuggestions() {
+  const p = listPrefs('sug');
+  const prof = myProfile();
+  const mine = myPlatforms();
+  const names = [...top(prof, 'genre', 2, { min: 2 }), ...top(prof, 'person', 1, { role: 'director' }), ...top(prof, 'person', 1, { role: 'actor', min: 2 })].map((f) => f.name);
+  view.innerHTML = `
+    <a class="taste-card" href="#/gouts"><div><b>✨ Mon profil de goûts</b><span>${names.length ? esc(names.join(', ')) : 'Notez vos titres pour affiner les propositions.'}</span></div></a>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <div class="seg" id="sugSeg"><button data-v="all">Tous</button><button data-v="movie">Films</button><button data-v="tv">Séries</button></div>
+      <button class="btn ghost small" id="sugRefresh">Actualiser</button>
+    </div>
+    <div class="sug-tools">
+      <button class="chip toggle ${p.themes ? 'on' : ''}" id="sugTheme">🎭 Par thème</button>
+      ${mine.size ? `<button class="chip toggle ${p.mine ? 'on' : ''}" id="sugMine">📺 Sur mes plateformes</button>` : ''}
+      <a class="chip" href="#/ce-soir">🌙 Ce soir</a>
+    </div>
+    <p class="hint" id="sugHint"></p>
+    <div id="sugGrid"></div>`;
+  const grid = $('#sugGrid');
+  const paintSeg = () => $$('#sugSeg button').forEach((x) => x.classList.toggle('on', x.dataset.v === p.type));
+  $$('#sugSeg button').forEach((b) => { b.onclick = () => { p.type = b.dataset.v; savePrefs(); paintSeg(); paint(); }; });
+  paintSeg();
+  swipeTabs(['all', 'movie', 'tv'], () => p.type || 'all', (v) => $(`#sugSeg button[data-v="${v}"]`)?.click());
+  $('#sugTheme').onclick = (e) => { p.themes = !p.themes; savePrefs(); e.currentTarget.classList.toggle('on', p.themes); paint(); };
+  if ($('#sugMine')) $('#sugMine').onclick = (e) => { p.mine = !p.mine; savePrefs(); e.currentTarget.classList.toggle('on', p.mine); paint(); };
+  $('#sugRefresh').onclick = () => load(true);
+
+  const paint = () => {
+    if (!sugCache || !grid.isConnected) return;
+    const hidden = new Set(cfg.ids('no:'));
+    const usable = sugCache.list.filter((r) => !hidden.has(db.keyOf(r.type, r.tmdbId)) && !db.has(db.keyOf(r.type, r.tmdbId)) && (p.type === 'all' || r.type === p.type));
+    const list = p.mine && mine.size ? usable.filter((r) => r.providers && platformMatches(r.providers, mine).length) : usable;
+    if (!list.length) {
+      grid.innerHTML = usable.length ? emptyHTML('📺', 'Rien sur vos plateformes', 'Retirez le filtre pour voir toutes les propositions.')
+        : emptyHTML('✨', 'Pas de proposition pour le moment', 'Ajoutez et notez quelques titres pour que je puisse vous proposer des idées.');
+      setNav([]);
+      return;
+    }
+    const card = (r) => remoteCardHTML(r, r.reasons[0] ? `<div class="why sug">${esc(r.reasons[0])}</div>` : '')
+      .replace('<div class="poster">', () => `<div class="poster"><button class="dismiss" data-dismiss="${db.keyOf(r.type, r.tmdbId)}" aria-label="Pas intéressé">✕</button>${r.pct ? `<span class="badge match">${r.pct} %</span>` : ''}`);
     setNav(list);
-    grid.innerHTML = p.themes ? themeRowsHTML(list, card, gmap) : `<div class="grid">${list.map(card).join('')}</div>`;
-  }
-
-  $('#sugGrid').addEventListener('click', (e) => {
+    grid.innerHTML = p.themes ? themeRowsHTML(list, card) : `<div class="grid">${list.map(card).join('')}</div>`;
+  };
+  const hint = (busy) => {
+    const el = $('#sugHint');
+    if (!el || !grid.isConnected) return;
+    el.innerHTML = busy ? '<span class="spinner inline"></span> Analyse de vos goûts…'
+      : sugCache?.trending ? 'Votre base est vide : voici les titres populaires de la semaine.'
+        : 'Le pourcentage estime à quel point le titre correspond à vos goûts. Touchez une affiche pour voir toutes les raisons.';
+  };
+  const load = async (force) => {
+    // L'ancien résultat reste affiché pendant le nouveau calcul.
+    if (sugCache?.list.length) paint(); else grid.innerHTML = '<div class="spinner"></div>';
+    if (!force && sugCache?.sig === sugSignature()) { hint(false); return; }
+    hint(true);
+    const btn = $('#sugRefresh');
+    btn.disabled = true;
+    try {
+      sugBusy ||= computeSuggestions().finally(() => { sugBusy = null; });
+      sugCache = await sugBusy;
+      profileMemo = null; // les fiches ouvertes reprennent la même estimation
+      try { localStorage.setItem(SUG_KEY, JSON.stringify(sugCache)); } catch {}
+      hint(false);
+      paint();
+    } catch (e) {
+      if (!grid.isConnected) return;
+      if (sugCache?.list.length) { $('#sugHint').textContent = `Mise à jour impossible : ${e.message}. Voici les dernières propositions.`; }
+      else { $('#sugHint').textContent = ''; grid.innerHTML = `<div class="error">Propositions indisponibles : ${esc(e.message)}</div>`; }
+    } finally { btn.disabled = false; }
+  };
+  grid.addEventListener('click', (e) => {
     const b = e.target.closest('[data-dismiss]');
     if (!b) return;
     e.preventDefault();
-    dismissed.add(b.dataset.dismiss);
-    localStorage.setItem('mm-dismissed', JSON.stringify([...dismissed]));
+    cfg.set('no:' + b.dataset.dismiss, 1);
     b.closest('.card').remove();
     toast('Suggestion masquée');
   });
+  load(false);
 }
 
 // ======================================================================
@@ -2345,6 +2736,10 @@ async function renderSettings() {
   const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 
   view.innerHTML = `
+    <div class="big-links">
+      <a class="big-link" href="#/perso"><i>🎨</i><div><b>Personnaliser l’appli</b><span>Couleurs, affiches, accueil, onglets, rubriques</span></div></a>
+      <a class="big-link" href="#/gouts"><i>✨</i><div><b>Mon profil de goûts</b><span>Ce que l’appli a compris, et comment l’ajuster</span></div></a>
+    </div>
     <div class="panel">
       <h3>Application</h3>
       <p>Version ${APP_VERSION}. Si une nouveauté vient d’être publiée, touchez ce bouton pour la récupérer.</p>
@@ -2446,7 +2841,9 @@ async function renderSettings() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const r = await db.importJSON(await f.text(), 'merge');
+      const text = await f.text();
+      const r = await db.importJSON(text, 'merge');
+      cfg.importAll(JSON.parse(text).settings);
       toast(`${r.written} titre${r.written > 1 ? 's' : ''} importé${r.written > 1 ? 's' : ''}`);
       renderSettings();
     } catch (err) { toast('Import impossible : ' + err.message); }
@@ -2491,7 +2888,7 @@ async function updateApp() {
 }
 
 async function exportBase() {
-  const json = db.exportJSON();
+  const json = db.exportJSON({ settings: cfg.exportAll() });
   const name = `mymovies-${today()}.json`;
   const file = new File([json], name, { type: 'application/json' });
   // Sur iPhone/iPad : menu de partage (Enregistrer dans Fichiers, AirDrop, mail…)
@@ -2530,11 +2927,14 @@ async function syncNow({ quiet = true } = {}) {
   const tomb = db.tombstones();
   const ids = [...db.dirty()];
   const changes = ids.map((id) => db.get(id) || (tomb[id] ? { id, deleted: true, updatedAt: tomb[id] } : null)).filter(Boolean);
+  const settings = cfg.changes();
   try {
-    const r = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: sync.key, changes }) });
+    const r = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: sync.key, changes, settings }) });
     const d = await r.json();
     if (!r.ok || !d.enabled) throw new Error(d.error || 'Synchro non activée sur le serveur');
     db.clearDirty(ids);
+    // « settings » absent : serveur pas encore à jour, on renverra plus tard.
+    if (d.settings) { cfg.sent(settings); cfg.applyRemote(d.settings); }
     const n = await db.applyRemote(d.items || []);
     sync.last = Date.now();
     sync.error = '';
@@ -2551,8 +2951,12 @@ async function syncNow({ quiet = true } = {}) {
   }
 }
 
-const autoSync = debounce(() => { if (db.dirty().size) syncNow(); }, 2500);
+const autoSync = debounce(() => {
+  if (sync.busy) return autoSync();
+  if (db.dirty().size || cfg.hasChanges()) syncNow();
+}, 2500);
 db.onChange(autoSync);
+cfg.onChange(autoSync);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
 window.addEventListener('online', () => syncNow());
 
@@ -2571,7 +2975,7 @@ function setupSyncPanel() {
       return;
     }
     if (!sync.key) {
-      box.innerHTML = `<p>Choisissez un code secret (au moins 8 caractères) et saisissez le même sur chaque appareil : iPad, téléphone, Safari… Vos listes seront partagées automatiquement.</p>
+      box.innerHTML = `<p>Choisissez un code secret (au moins 8 caractères) et saisissez le même sur chaque appareil : iPad, téléphone, Safari… Vos listes, votre personnalisation et vos goûts seront partagés automatiquement.</p>
         <input type="password" id="syncCode" placeholder="Code de synchro" autocomplete="off" style="width:100%;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);padding:0 12px;font-size:16px">
         <button class="btn block mt" id="syncOn">Activer la synchro</button>`;
       $('#syncOn').onclick = async () => {
@@ -2580,6 +2984,7 @@ function setupSyncPanel() {
         sync.key = await hashCode(code);
         localStorage.setItem('mm-sync-key', sync.key);
         db.markAllDirty();
+        cfg.markAllDirty();
         const ok = await syncNow({ quiet: false });
         if (!ok) { sync.key = ''; localStorage.removeItem('mm-sync-key'); }
         paintSyncPanel();
@@ -2609,6 +3014,15 @@ function setupSyncPanel() {
 (async function start() {
   try { await db.load(); }
   catch (e) { view.innerHTML = '<div class="error">Stockage indisponible sur ce navigateur (navigation privée ?).</div>'; return; }
+  cfg.applyLook();
+  applyTabs();
+  // Nouvelle ouverture de l'appli (pas un simple rechargement) : page d'accueil et tris choisis.
+  // Les applis déjà installées s'ouvrent toujours sur « #/vu », d'où ce cas particulier.
+  if (!sessionStorage.getItem('mm-open')) {
+    sessionStorage.setItem('mm-open', '1');
+    applyListDefaults();
+    if (['', '#', '#/', '#/vu'].includes(location.hash)) history.replaceState(history.state, '', homeHash());
+  }
   route();
   syncNow();
   if (sessionStorage.getItem('mm-updated')) { sessionStorage.removeItem('mm-updated'); toast(`Appli à jour (version ${APP_VERSION})`); }

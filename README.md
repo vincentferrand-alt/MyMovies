@@ -5,7 +5,8 @@ Application web installable (PWA) pour suivre mes **films et séries** : ceux qu
 - Bouton **+** : choisir Film ou Série, taper le titre, choisir le bon résultat. Affiche, synopsis, acteurs, réalisateur/créateurs, genres, durée ou saisons et note TMDB sont récupérés automatiquement.
 - Ma note (étoiles) et mon avis, tout de suite ou plus tard.
 - Tris et filtres : date d'ajout, titre, année, ma note, note TMDB, genre ; recherche par titre, acteur ou réalisateur. Toucher un acteur ouvre la liste de ses titres dans ma base et sa filmographie.
-- **Pour moi** : suggestions basées sur ce que j'ai aimé (recommandations TMDB).
+- **Pour moi** : propositions calculées à partir de mon **profil de goûts** (notes, coups de cœur, genres, thèmes, réalisateurs, acteurs), avec un pourcentage d'affinité et la raison. Le profil se consulte et s'ajuste (plus / moins / jamais) dans `#/gouts` ; calcul dans `js/taste.js`, sur l'appareil.
+- **Personnaliser** (`#/perso`) : ambiance, couleur, taille des affiches, page d'accueil, ordre et choix des onglets, tri et affichage à l'ouverture, rubriques à masquer. Réglages dans `js/config.js`, partagés entre appareils par la synchro (le plus récent gagne, réglage par réglage).
 - **Sorties** : prochains épisodes et nouvelles saisons de mes séries, films à venir.
 - Données stockées sur l'appareil (IndexedDB), avec **Exporter / Importer** en JSON dans les Réglages.
 
