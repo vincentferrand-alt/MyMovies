@@ -15,6 +15,16 @@
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://image.tmdb.org">
   <link rel="stylesheet" href="/css/app.css">
+  <script>
+    // Thème choisi, posé avant l'affichage (voir applyLook dans js/config.js)
+    try {
+      var c = JSON.parse(localStorage.getItem('mm-config')) || {}, v = function (k, d) { return c[k] && c[k].v !== undefined ? c[k].v : d; };
+      var look = v('look', 'dark'), root = document.documentElement;
+      root.dataset.look = look === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : look;
+      root.dataset.accent = v('accent', 'amber');
+      root.dataset.posters = v('posters', 'm');
+    } catch (e) {}
+  </script>
 </head>
 <body>
   <header class="topbar">

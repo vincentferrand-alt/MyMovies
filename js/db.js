@@ -112,12 +112,13 @@ export function onChange(fn) { listeners.add(fn); return () => listeners.delete(
 function emit() { for (const fn of listeners) fn(); }
 
 // ---------- Export / import JSON ----------
-export function exportJSON() {
+export function exportJSON(extra = {}) {
   return JSON.stringify({
     app: 'MyMovies',
     version: 1,
     exportedAt: new Date().toISOString(),
     items: all(),
+    ...extra,
   }, null, 2);
 }
 

@@ -4,7 +4,7 @@
   "short_name": "MyMovies",
   "description": "Mes films et séries : vus, à voir, prochaines sorties.",
   "lang": "fr",
-  "start_url": "/#/vu",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

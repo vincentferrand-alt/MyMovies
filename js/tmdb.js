@@ -44,8 +44,10 @@ const pick = (p) => ({ id: p.id, name: p.name, profile: p.profile_path || null }
 
 // Récupère toutes les infos utiles d'un film ou d'une série et les met
 // au format stocké dans la base.
-export async function details(type, id) {
-  const append = type === 'movie' ? 'credits,external_ids,keywords' : 'credits,external_ids,keywords';
+// providers : ajoute les plateformes de streaming en France (pour les propositions ;
+// pas enregistré dans la base, car ça change souvent).
+export async function details(type, id, { providers = false } = {}) {
+  const append = 'credits,external_ids,keywords' + (providers ? ',watch/providers' : '');
   let d = await tmdb(`/${type}/${id}`, { append_to_response: append }, { cache: false });
   let overview = d.overview;
   if (!overview) {
@@ -91,6 +93,10 @@ export async function details(type, id) {
     out.lastEpisode = ep(d.last_episode_to_air);
     out.lastAirDate = d.last_air_date || '';
   }
+  if (providers) {
+    const fr = d['watch/providers']?.results?.FR || {};
+    out.providers = [...(fr.flatrate || []), ...(fr.free || []), ...(fr.ads || [])].map((p) => p.provider_name);
+  }
   return out;
 }
 
@@ -113,6 +119,7 @@ export async function recommendations(type, id) {
     year: (r.release_date || r.first_air_date || '').slice(0, 4),
     poster: r.poster_path,
     rating: r.vote_average,
+    votes: r.vote_count || 0,
     popularity: r.popularity,
     genreIds: r.genre_ids || [],
   }));
@@ -183,6 +190,7 @@ export const fromList = (r, type) => ({
   date: r.release_date || r.first_air_date || '',
   poster: r.poster_path,
   rating: r.vote_average,
+  votes: r.vote_count || 0,
   popularity: r.popularity,
   genreIds: r.genre_ids || [],
 });

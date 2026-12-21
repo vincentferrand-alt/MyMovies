@@ -1,8 +1,8 @@
 // Service worker : l'appli s'ouvre même hors connexion, et les affiches
 // déjà vues restent en cache.
-const VERSION = 'mymovies-v2.2.3';
+const VERSION = 'mymovies-v2.3.0';
 const SHELL = [
-  '/', '/index.html', '/css/app.css', '/js/app.js', '/js/db.js', '/js/tmdb.js',
+  '/', '/index.html', '/css/app.css', '/js/app.js', '/js/db.js', '/js/tmdb.js', '/js/config.js', '/js/taste.js',
   '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png',
 ];
 const IMG_CACHE = 'mymovies-images';
