@@ -8,6 +8,7 @@ Application web installable (PWA) pour suivre mes **films et séries** : ceux qu
 - **Pour moi** : propositions calculées à partir de mon **profil de goûts** (notes, coups de cœur, genres, thèmes, réalisateurs, acteurs), avec un pourcentage d'affinité et la raison. Le profil se consulte et s'ajuste (plus / moins / jamais) dans `#/gouts` ; calcul dans `js/taste.js`, sur l'appareil.
 - **Personnaliser** (`#/perso`) : ambiance, couleur, taille des affiches, page d'accueil, ordre et choix des onglets, tri et affichage à l'ouverture, rubriques à masquer. Réglages dans `js/config.js`, partagés entre appareils par la synchro (le plus récent gagne, réglage par réglage).
 - **Sorties** : prochains épisodes et nouvelles saisons de mes séries, films à venir.
+- **Devine le film** (Bonus, `js/game.js`) : une image sans titre, un film à trouver. De 1 à 6 joueurs sur le même écran (buzzer ou chacun son tour), indices qui coûtent des points, podium, palmarès, et un film du jour commun à tous avec série et partage.
 - Données stockées sur l'appareil (IndexedDB), avec **Exporter / Importer** en JSON dans les Réglages.
 
 ## Technique

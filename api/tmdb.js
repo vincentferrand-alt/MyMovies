@@ -8,7 +8,7 @@ const TMDB = 'https://api.themoviedb.org/3';
 const ALLOWED = [
   /^\/search\/(movie|tv|multi|person)$/,
   /^\/(movie|tv)\/\d+$/,
-  /^\/(movie|tv)\/\d+\/(recommendations|similar|credits|videos|watch\/providers)$/,
+  /^\/(movie|tv)\/\d+\/(recommendations|similar|credits|videos|images|watch\/providers)$/,
   /^\/tv\/\d+\/season\/\d+$/,
   /^\/person\/\d+$/,
   /^\/person\/\d+\/combined_credits$/,
@@ -22,7 +22,7 @@ const ALLOWED = [
 
 const ALLOWED_PARAMS = new Set([
   'query', 'page', 'year', 'first_air_date_year', 'include_adult',
-  'append_to_response', 'language', 'region', 'include_video_language',
+  'append_to_response', 'language', 'region', 'include_video_language', 'include_image_language', 'with_original_language',
   'watch_region', 'with_watch_monetization_types', 'with_watch_providers', 'sort_by', 'vote_count.gte',
   'primary_release_date.gte', 'primary_release_date.lte', 'first_air_date.gte', 'first_air_date.lte',
   'release_date.gte', 'release_date.lte', 'with_release_type', 'with_genres', 'without_genres', 'with_companies',

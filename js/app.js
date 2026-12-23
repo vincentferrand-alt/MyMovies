@@ -2,6 +2,7 @@ import * as db from './db.js';
 import * as cfg from './config.js';
 import { buildProfile, match, diversify, top, normGenres } from './taste.js';
 import { img, search, details, recommendations, person, omdb, tmdb, tmdbList, genreNames, moreInfo, fromList } from './tmdb.js';
+import * as game from './game.js';
 
 // ======================================================================
 // Outils
@@ -126,7 +127,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
@@ -220,6 +221,7 @@ const TABS = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'S
 const TAB_NAMES = { vu: 'Vu', 'a-voir': 'À voir', sorties: 'Sorties', 'pour-moi': 'Pour moi', bonus: 'Bonus' };
 let currentRoute = '';
 let navDepth = 0;
+game.init({ toast, shareText, addTitle });
 const homeHash = () => '#/' + cfg.homeTab();
 
 // Onglets du bas : ordre et onglets masqués choisis dans « Personnaliser »
@@ -245,7 +247,9 @@ function route() {
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === name));
   $('#backBtn').hidden = isTab;
   $('#settingsBtn').hidden = !isTab;
-  $('#addBtn').hidden = ['reglages', 'import', 'lot', 'perso', 'gouts'].includes(name);
+  $('#addBtn').hidden = ['reglages', 'import', 'lot', 'perso', 'gouts', 'devine'].includes(name);
+  document.body.classList.toggle('playing', name === 'devine');
+  game.leave();
   $('#pageTitle').textContent = TABS[name] || '';
   enterPage();
   window.scrollTo(0, 0);
@@ -265,6 +269,7 @@ function route() {
     case 'ce-soir': return renderTonight();
     case 'lot': return renderLot(params);
     case 'bonus': return renderBonus(params);
+    case 'devine': $('#pageTitle').textContent = 'Devine le film'; return game.renderPlay(view, params);
     case 'perso': return renderCustomize();
     case 'gouts': return renderTaste();
     default: location.hash = homeHash();
@@ -1086,7 +1091,7 @@ async function paintNotifPanel() {
 // ======================================================================
 // Onglet « Bonus » : Sagas, Ajout rapide, Ce soir
 // ======================================================================
-const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['top', '🏆 Top'], ['quiz', '❓ Quiz'], ['lot', '➕ Ajout'], ['soir', '🌙 Soir']];
+const BONUS_TABS = [['sagas', '🎞️ Sagas'], ['devine', '🍿 Devine'], ['top', '🏆 Top'], ['quiz', '❓ Quiz'], ['lot', '➕ Ajout'], ['soir', '🌙 Soir']];
 
 function renderBonus(params) {
   const p = listPrefs('bonus');
@@ -1105,6 +1110,7 @@ function renderBonus(params) {
   if (p.tab === 'lot') return renderLot(new URLSearchParams(), body);
   if (p.tab === 'soir') return renderTonight(body);
   if (p.tab === 'top') return renderTop(body);
+  if (p.tab === 'devine') return game.renderLobby(body);
   if (p.tab === 'quiz') return renderQuiz(body);
   return renderSagas(body);
 }
