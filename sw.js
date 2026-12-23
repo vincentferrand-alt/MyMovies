@@ -1,8 +1,8 @@
 // Service worker : l'appli s'ouvre même hors connexion, et les affiches
 // déjà vues restent en cache.
-const VERSION = 'mymovies-v2.3.0';
+const VERSION = 'mymovies-v2.4.0';
 const SHELL = [
-  '/', '/index.html', '/css/app.css', '/js/app.js', '/js/db.js', '/js/tmdb.js', '/js/config.js', '/js/taste.js',
+  '/', '/index.html', '/css/app.css', '/js/app.js', '/js/db.js', '/js/tmdb.js', '/js/config.js', '/js/taste.js', '/js/game.js',
   '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png',
 ];
 const IMG_CACHE = 'mymovies-images';
@@ -26,6 +26,8 @@ self.addEventListener('fetch', (e) => {
 
   // Affiches et photos TMDB : cache d'abord.
   if (url.hostname === 'image.tmdb.org') {
+    // Grandes images du jeu « Devine le film » : pas gardées, elles chasseraient les affiches.
+    if (url.pathname.includes('/w1280/')) return;
     e.respondWith(cacheFirstImage(e.request));
     return;
   }
