@@ -127,7 +127,7 @@ async function pool(list, n, fn) {
   return out;
 }
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 
 // Android / Chrome : on garde la proposition d'installation pour un bouton maison.
 let installPrompt = null;
