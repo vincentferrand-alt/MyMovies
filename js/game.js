@@ -1,4 +1,4 @@
-// Jeu « Devine le film » : une image tirée d'un film, il faut trouver le titre.
+// Jeu « Devine le film » : une image tirée d'un film ou d'une série, il faut trouver le titre.
 // - Partie de 1 à 6 joueurs sur le même appareil (chacun son tour ou au buzzer).
 // - Film du jour : le même pour tout le monde, cinq essais, une série à tenir.
 // Les images viennent de TMDB : uniquement celles sans texte (sans titre écrit dessus).
@@ -26,15 +26,23 @@ const MAX_PLAYERS = 6;
 const MAX_POINTS = 5;
 const COLORS = ['#ffb703', '#4cc9f0', '#ff6b9a', '#7ddf8f', '#c58bff', '#ff8a4c'];
 const AVATARS = ['🍿', '🎬', '🦈', '👽', '🤠', '🧙', '🦖', '🕵️', '🤖', '👻', '🥷', '🐼'];
-const SOURCES = [['mine', 'Mes films vus'], ['known', 'Films très connus'], ['french', 'Films français'], ['mix', 'Un mélange']];
+const KINDS = [['movie', 'Films'], ['tv', 'Séries'], ['both', 'Les deux']];
+const SOURCES = [['mine', 'Déjà vus'], ['known', 'Très connus'], ['french', 'Français'], ['mix', 'Un mélange']];
+const NO_TALK = '10763,10764,10767'; // ni infos, ni téléréalité, ni talk-shows
 const SOURCE_PARAMS = {
-  known: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '5000' }, 10],
-  french: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '300', with_original_language: 'fr' }, 6],
+  movie: {
+    known: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '5000' }, 10],
+    french: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '300', with_original_language: 'fr' }, 6],
+  },
+  tv: {
+    known: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '1000', without_genres: NO_TALK }, 6],
+    french: [{ sort_by: 'vote_count.desc', 'vote_count.gte': '25', with_original_language: 'fr', without_genres: NO_TALK }, 3],
+  },
 };
 
 // ---------- Réglages de la partie (gardés sur l'appareil) ----------
 const read = (k, def) => { try { return JSON.parse(localStorage.getItem(k)) ?? def; } catch { return def; } };
-const setup = { players: [{ name: '', av: 0 }], src: 'mine', answer: 'choices', style: 'buzz', count: 10, sound: true, ...read('mm-game', {}) };
+const setup = { players: [{ name: '', av: 0 }], kind: 'movie', src: 'mine', answer: 'choices', style: 'buzz', count: 10, sound: true, ...read('mm-game', {}) };
 const saveSetup = () => localStorage.setItem('mm-game', JSON.stringify(setup));
 
 let party = null; // partie en cours
@@ -43,29 +51,52 @@ let host = null, cur = null; // écran affiché et partie qu'il montre
 let buzzTimer = 0;
 
 // ======================================================================
-// Films et images
+// Films, séries et images
 // ======================================================================
+// Un film et une série peuvent avoir le même numéro TMDB : on les distingue par « movie-12 » / « tv-12 »
+const keyOf = (f) => db.keyOf(f.type, f.tmdbId);
 const listMemo = {};
-function remoteFilms(src) {
-  const [params, pages] = SOURCE_PARAMS[src];
-  listMemo[src] ||= Promise.all(Array.from({ length: pages }, (_, i) => tmdb('/discover/movie', { ...params, page: String(i + 1) })))
+function remoteFilms(src, type = 'movie') {
+  const [params, pages] = SOURCE_PARAMS[type][src];
+  const memo = `${type}-${src}`;
+  listMemo[memo] ||= Promise.all(Array.from({ length: pages }, (_, i) => tmdb(`/discover/${type}`, { ...params, page: String(i + 1) })))
     .then((all) => {
       const seen = new Set();
-      return all.flatMap((d) => d.results || []).map((r) => fromList(r, 'movie')).filter((f) => f.poster && !seen.has(f.tmdbId) && seen.add(f.tmdbId));
+      return all.flatMap((d) => d.results || []).map((r) => fromList(r, type)).filter((f) => f.poster && !seen.has(f.tmdbId) && seen.add(f.tmdbId));
     })
-    .catch((e) => { delete listMemo[src]; throw e; });
-  return listMemo[src];
+    .catch((e) => { delete listMemo[memo]; throw e; });
+  return listMemo[memo];
 }
-const myFilms = () => db.all().filter((i) => i.type === 'movie' && i.status === 'seen' && i.title);
+const kinds = (kind = setup.kind) => (kind === 'both' ? ['movie', 'tv'] : [kind]);
+const myFilms = (types = kinds()) => db.all().filter((i) => types.includes(i.type) && i.status === 'seen' && i.title);
 
-async function filmsFor(src) {
-  if (src === 'mine') return myFilms();
-  if (src !== 'mix') return remoteFilms(src);
-  const known = shuffle(await remoteFilms('known'));
-  const mine = shuffle(myFilms());
+async function filmsFor(src, type) {
+  if (src === 'mine') return myFilms([type]);
+  if (src !== 'mix') return remoteFilms(src, type);
+  const known = shuffle(await remoteFilms('known', type));
+  const mine = shuffle(myFilms([type]));
   const ids = new Set(mine.map((f) => f.tmdbId));
-  // Autant de films connus que de films vus, au moins une trentaine
+  // Autant de titres connus que de titres vus, au moins une trentaine
   return [...mine, ...known.filter((f) => !ids.has(f.tmdbId)).slice(0, Math.max(30, mine.length))];
+}
+
+// Ordre de passage : les titres joués récemment en dernier. Avec films et séries,
+// chaque groupe de trois contient au moins un titre de chaque sorte, même si l'une est bien plus fournie.
+function drawOrder(pool, recent) {
+  const [a, b] = ['movie', 'tv'].map((type) => {
+    const l = shuffle(pool.filter((f) => f.type === type));
+    return [...l.filter((f) => !recent.has(keyOf(f))), ...l.filter((f) => recent.has(keyOf(f)))];
+  });
+  const share = a.length / (pool.length || 1);
+  const out = [];
+  while (a.length && b.length) {
+    const third = Math.random() < share ? a : b;
+    const trio = [a.shift(), b.shift()];
+    if (third.length) trio.push(third.shift());
+    out.push(...shuffle(trio));
+  }
+  out.push(...a, ...b);
+  return out;
 }
 
 // Trois images sans texte, de la moins mise en avant à la plus mise en avant sur TMDB
@@ -83,10 +114,11 @@ const preload = (src) => new Promise((ok, ko) => { const i = new Image(); i.onlo
 
 // Prépare une manche ; null si le film n'a pas assez d'images.
 async function prepare(f, { rnd = Math.random, min = 2, pics = null } = {}) {
-  const mine = db.get(db.keyOf('movie', f.tmdbId));
+  const tv = f.type === 'tv';
+  const mine = db.get(keyOf(f));
   const [images, info] = await Promise.all([
-    pics || tmdb(`/movie/${f.tmdbId}/images`, { include_image_language: 'null' }).then((d) => pickImages(d.backdrops, rnd)),
-    mine?.directors && mine.collection !== undefined ? mine : details('movie', f.tmdbId),
+    pics || tmdb(`/${f.type}/${f.tmdbId}/images`, { include_image_language: 'null' }).then((d) => pickImages(d.backdrops, rnd)),
+    mine?.directors && (tv || mine.collection !== undefined) ? mine : details(f.type, f.tmdbId),
   ]);
   if (images.length < min) return null;
   await preload(img(images[0], 'w1280'));
@@ -94,7 +126,7 @@ async function prepare(f, { rnd = Math.random, min = 2, pics = null } = {}) {
   const clues = images.map((path) => ({ kind: 'img', path }));
   if (info.year) clues.push({ kind: 'year', label: 'Année', text: [info.year, (info.genres || []).slice(0, 2).join(', ')].filter(Boolean).join(', ') });
   const by = info.directors?.[0]?.name, who = info.cast?.[0]?.name;
-  if (by || who) clues.push({ kind: 'cast', label: 'Équipe', text: [by && `Réalisé par ${by}`, who && `avec ${who}`].filter(Boolean).join(', ') });
+  if (by || who) clues.push({ kind: 'cast', label: 'Équipe', text: [by && `${tv ? 'Créée' : 'Réalisé'} par ${by}`, who && `avec ${who}`].filter(Boolean).join(', ') });
   return { film: info, clues, level: 0, shown: 0, dead: new Set(), out: new Set(), tries: [], buzzer: null, done: false, winner: -1, gain: 0 };
 }
 
@@ -110,11 +142,12 @@ function makeChoices(film, around) {
   const genres = new Set([...(film.genres || []), ...(film.genreIds || [])]);
   const near = (f) => (f.genres || f.genreIds || []).filter((g) => genres.has(g)).length * 4 - Math.abs((Number(f.year) || 2000) - (Number(film.year) || 2000)) / 4;
   const others = [];
-  for (const f of shuffle(around).sort((a, b) => near(b) - near(a)).slice(0, 40)) {
+  // Une série est proposée parmi des séries, un film parmi des films
+  for (const f of shuffle(around.filter((x) => x.type === film.type)).sort((a, b) => near(b) - near(a)).slice(0, 40)) {
     if (f.tmdbId !== film.tmdbId && !sameSaga(f, film) && !others.some((o) => sameSaga(o, f))) others.push(f);
     if (others.length === 9) break;
   }
-  return shuffle([film, ...shuffle(others).slice(0, 3)]).map((f) => ({ id: f.tmdbId, title: f.title }));
+  return shuffle([film, ...shuffle(others).slice(0, 3)]).map((f) => ({ id: keyOf(f), title: f.title }));
 }
 
 // ======================================================================
@@ -150,7 +183,7 @@ export function renderLobby(box) {
   leave();
   const hall = Object.entries(cfg.get('game:hall') || {}).sort((a, b) => b[1].w - a[1].w || b[1].p - a[1].p);
   const st = dailyStats(), today = dailyState();
-  const cover = shuffle(myFilms().filter((f) => f.backdrop))[0]?.backdrop;
+  const cover = shuffle(myFilms(['movie', 'tv']).filter((f) => f.backdrop))[0]?.backdrop;
   const dayText = !today ? 'Le même film pour tout le monde. Cinq essais, une image de plus à chaque erreur.'
     : !today.end ? 'Vous avez commencé : il reste des essais.'
       : today.end === 'won' ? `Trouvé à l’essai ${today.tries.length} sur 5. Prochain film demain.` : 'Raté cette fois. Prochain film demain.';
@@ -169,8 +202,10 @@ export function renderLobby(box) {
       <h4>Joueurs</h4>
       <div id="glPlayers"></div>
       <div class="chips" id="glNames"></div>
-      <h4>Films</h4>
-      <div class="chips" id="glSrc">${SOURCES.map(([v, l]) => `<button class="chip toggle" data-v="${v}">${l}${v === 'mine' ? ` (${myFilms().length})` : ''}</button>`).join('')}</div>
+      <h4>Que faut-il deviner ?</h4>
+      <div class="seg big" id="glKind">${KINDS.map(([v, l]) => `<button data-v="${v}">${l}</button>`).join('')}</div>
+      <h4>Tirés de</h4>
+      <div class="chips" id="glSrc">${SOURCES.map(([v, l]) => `<button class="chip toggle" data-v="${v}">${l}${v === 'mine' ? ' (<span id="glMine"></span>)' : ''}</button>`).join('')}</div>
       <h4>Réponse</h4>
       <div class="seg big" id="glAnswer"><button data-v="choices">4 propositions</button><button data-v="typed">Titre à écrire, points doublés</button></div>
       <div id="glStyleBox"><h4>À plusieurs</h4>
@@ -202,9 +237,10 @@ export function renderLobby(box) {
     $('#glNames').innerHTML = room ? free.map((n) => `<button class="chip toggle" data-n="${esc(n)}">+ ${esc(n)}</button>`).join('') : '';
   };
   const paintOptions = () => {
-    for (const [id, key] of [['glSrc', 'src'], ['glAnswer', 'answer'], ['glStyle', 'style'], ['glCount', 'count']]) {
+    for (const [id, key] of [['glKind', 'kind'], ['glSrc', 'src'], ['glAnswer', 'answer'], ['glStyle', 'style'], ['glCount', 'count']]) {
       $$(`#${id} button`).forEach((b) => { const on = b.dataset.v === String(setup[key]); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
     }
+    $('#glMine').textContent = myFilms().length;
     const n = setup.players.length;
     $('#glStyleBox').hidden = n < 2;
     const best = bestScores()[bestKey()];
@@ -239,7 +275,7 @@ export function renderLobby(box) {
     else setup.players.push({ name: b.dataset.n, av: setup.players.length });
     paintPlayers();
   };
-  for (const [id, key] of [['glSrc', 'src'], ['glAnswer', 'answer'], ['glStyle', 'style'], ['glCount', 'count']]) {
+  for (const [id, key] of [['glKind', 'kind'], ['glSrc', 'src'], ['glAnswer', 'answer'], ['glStyle', 'style'], ['glCount', 'count']]) {
     $('#' + id).onclick = (e) => { const b = e.target.closest('button'); if (b) { setup[key] = key === 'count' ? Number(b.dataset.v) : b.dataset.v; paintOptions(); } };
   }
   $('#glSound').onchange = (e) => { setup.sound = e.target.checked; saveSetup(); if (setup.sound) SOUND.good(); };
@@ -264,18 +300,21 @@ function rounds() {
   const n = setup.players.length;
   return n > 1 && setup.style === 'turn' ? Math.ceil(setup.count / n) * n : setup.count;
 }
-const bestKey = () => [setup.src, setup.answer, setup.count].join('-');
+const bestKey = () => [...(setup.kind === 'movie' ? [] : [setup.kind]), setup.src, setup.answer, setup.count].join('-');
 const bestScores = () => cfg.get('game:best') || {};
 
 // ======================================================================
 // Déroulement d'une partie
 // ======================================================================
 async function newParty() {
-  const pool = await filmsFor(setup.src);
-  if (pool.length < 5) throw new Error('Il faut au moins 5 films vus. Choisissez « Films très connus » en attendant.');
+  const types = kinds();
+  const pool = (await Promise.all(types.map((t) => filmsFor(setup.src, t)))).flat();
+  if (pool.length < 5) throw new Error(`Il faut au moins 5 ${setup.kind === 'tv' ? 'séries vues' : setup.kind === 'both' ? 'titres vus' : 'films vus'}. Choisissez « Très connus » en attendant.`);
   // Les mauvaises réponses viennent des mêmes films, complétés si la liste est courte
   let around = pool;
-  if (pool.length < 30) { try { around = [...pool, ...await remoteFilms('known')]; } catch {} }
+  for (const t of types) {
+    if (pool.filter((f) => f.type === t).length < 30) { try { around = [...around, ...await remoteFilms('known', t)]; } catch {} }
+  }
   const names = new Set();
   const players = setup.players.map((p, i) => {
     const base = p.name.trim() || `Joueur ${i + 1}`;
@@ -284,12 +323,10 @@ async function newParty() {
     names.add(plain(name));
     return { name, named: !!p.name.trim(), av: AVATARS[p.av % AVATARS.length], color: COLORS[i], score: 0, found: 0 };
   });
-  // Les films joués récemment passent en dernier
-  const recent = new Set(read('mm-game-recent', []));
-  const mixed = shuffle(pool);
+  const recent = new Set(recentKeys());
   const g = {
     players, around, answer: setup.answer, style: players.length > 1 ? setup.style : 'turn', total: rounds(), bestKey: bestKey(),
-    queue: [...mixed.filter((f) => !recent.has(f.tmdbId)), ...mixed.filter((f) => recent.has(f.tmdbId))],
+    queue: drawOrder(pool, recent),
     k: 0, history: [], round: null, next: null, over: false,
   };
   g.round = await loadRound(g);
@@ -297,6 +334,9 @@ async function newParty() {
   g.next = loadRound(g);
   party = g;
 }
+
+// Avant la v2.5, seuls des films étaient notés, par leur numéro
+const recentKeys = () => read('mm-game-recent', []).map((k) => (typeof k === 'number' ? `movie-${k}` : k));
 
 async function loadRound(g) {
   for (let tries = 0; tries < 12 && g.queue.length; tries++) {
@@ -332,8 +372,8 @@ function reveal(g, winner) {
   if (g.daily) finishDaily(g, winner >= 0);
   else {
     g.history.push({ film: r.film, winner, gain: r.gain });
-    const recent = read('mm-game-recent', []).filter((id) => id !== r.film.tmdbId);
-    localStorage.setItem('mm-game-recent', JSON.stringify([...recent, r.film.tmdbId].slice(-150)));
+    const recent = recentKeys().filter((k) => k !== keyOf(r.film));
+    localStorage.setItem('mm-game-recent', JSON.stringify([...recent, keyOf(r.film)].slice(-250)));
   }
   paintAll();
 }
@@ -344,13 +384,13 @@ function unlock(g, n = 1) {
   if (r.clues[r.level].kind === 'img') showImage(g, r.level);
 }
 
-// Réponse donnée : id TMDB du film choisi (null = temps écoulé), near = même saga
+// Réponse donnée : clé du titre choisi, « movie-12 » (null = temps écoulé), near = même saga
 function answer(g, id, { near = false, title = '' } = {}) {
   const r = g.round;
   const who = active(g);
   if (r.done || who === null) return;
   clearTimeout(buzzTimer);
-  if (id === r.film.tmdbId) { r.tries.push('ok'); reveal(g, who); return; }
+  if (id === keyOf(r.film)) { r.tries.push('ok'); reveal(g, who); return; }
   r.tries.push(near ? 'near' : 'no');
   r.last = near ? `Bonne saga, mais pas « ${title} ».` : id === null ? 'Temps écoulé.' : `Ce n’est pas « ${title} ».`;
   if (id !== null) r.dead.add(id);
@@ -457,7 +497,7 @@ function drawRound() {
     <div class="gm">
       <div class="gm-stage">
         <div class="gm-hud" id="gmHud"></div>
-        <div class="gm-screen"><img class="gm-glow" id="gmGlow" alt=""><div class="gm-frame"><img id="gmImg" alt="Image du film à deviner"></div></div>
+        <div class="gm-screen"><img class="gm-glow" id="gmGlow" alt=""><div class="gm-frame"><img id="gmImg" alt="Image à deviner"></div></div>
         <div class="gm-strip" id="gmStrip"></div>
       </div>
       <div class="gm-side"><p class="gm-msg" id="gmMsg" role="status"></p><div id="gmPanel"></div></div>
@@ -526,6 +566,7 @@ function paintPanel() {
   $('#gmMsg').innerHTML = r.done ? '' : [r.last && `<b>${esc(r.last)}</b>`, ...texts.map(esc)].filter(Boolean).join('<br>');
   if (r.done) { paintReveal(box); return; }
 
+  const tv = r.film.type === 'tv';
   const pts = plural(worth(g), 'point');
   const more = r.level < r.clues.length - 1;
   const tools = `<div class="gm-tools">
@@ -541,19 +582,19 @@ function paintPanel() {
     $('.gm-buzzers').onclick = (e) => { const b = e.target.closest('button'); if (b) buzz(g, Number(b.dataset.i)); };
   } else {
     const p = g.players[active(g)];
-    const ask = isBuzz(g) ? `${esc(p.name)}, votre réponse ?` : g.players.length > 1 ? `À vous, ${esc(p.name)}` : 'Quel est ce film ?';
+    const ask = isBuzz(g) ? `${esc(p.name)}, votre réponse ?` : g.players.length > 1 ? `À vous, ${esc(p.name)}` : tv ? 'Quelle est cette série ?' : 'Quel est ce film ?';
     box.innerHTML = `<h3 class="gm-ask" ${g.players.length > 1 ? `style="--pc:${p.color}"` : ''}>${ask}${g.daily ? '' : ` <span>${pts}</span>`}</h3>
       ${isBuzz(g) ? `<div class="gm-timer" style="--pc:${p.color}"><i style="animation-duration:${r.secs}s"></i></div>` : ''}
       ${g.answer === 'choices'
     ? `<div class="gm-choices">${r.choices.map((c) => `<button class="gm-c" data-id="${c.id}" ${r.dead.has(c.id) ? 'disabled' : ''}>${esc(c.title)}</button>`).join('')}</div>`
-    : `<form class="gm-type" id="gmType"><input type="text" id="gmQ" placeholder="Titre du film" aria-label="Titre du film" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"></form><div class="gm-sugg" id="gmSugg"></div>`}
+    : `<form class="gm-type" id="gmType"><input type="text" id="gmQ" placeholder="${tv ? 'Titre de la série' : 'Titre du film'}" aria-label="${tv ? 'Titre de la série' : 'Titre du film'}" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"></form><div class="gm-sugg" id="gmSugg"></div>`}
       ${isBuzz(g) ? '' : tools}`;
     if (g.answer === 'choices') {
       // Court délai après un buzzer : le doigt est encore posé là où une réponse apparaît
       const from = Date.now();
       $('.gm-choices').onclick = (e) => {
         const b = e.target.closest('button');
-        if (b && !(isBuzz(g) && Date.now() - from < 350)) answer(g, Number(b.dataset.id), { title: b.textContent });
+        if (b && !(isBuzz(g) && Date.now() - from < 350)) answer(g, b.dataset.id, { title: b.textContent });
       };
     } else bindTyped(g);
   }
@@ -582,22 +623,22 @@ function bindTyped(g) {
   if (window.matchMedia('(pointer: fine)').matches || isBuzz(g)) input.focus({ preventScroll: true });
   const isIt = (title) => closeTo(title, r.film.title) || closeTo(title, r.film.originalTitle);
   const send = async (f) => {
-    if (f.tmdbId === r.film.tmdbId || (plain(f.title) === plain(r.film.title) && f.year === r.film.year)) { answer(g, r.film.tmdbId); return; }
+    if (f.tmdbId === r.film.tmdbId || (plain(f.title) === plain(r.film.title) && f.year === r.film.year)) { answer(g, keyOf(r.film)); return; }
     list.innerHTML = '';
     input.disabled = true;
     clearTimeout(buzzTimer);
     let near = false;
     if (r.film.collection?.id) { try { near = (await tmdb(`/movie/${f.tmdbId}`)).belongs_to_collection?.id === r.film.collection.id; } catch {} }
-    if (cur === g && g.round === r) answer(g, f.tmdbId, { near, title: f.title });
+    if (cur === g && g.round === r) answer(g, keyOf(f), { near, title: f.title });
   };
   const look = async () => {
     const q = input.value.trim(), my = ++seq;
     if (q.length < 2) { found = []; list.innerHTML = ''; return; }
     try {
-      const res = await search('movie', q);
+      const res = await search(r.film.type, q);
       if (my !== seq || !list.isConnected || input.disabled) return;
-      found = res.filter((f) => !r.dead.has(f.tmdbId)).slice(0, 6);
-      list.innerHTML = found.map((f, k) => `<button data-k="${k}"><b>${esc(f.title)}</b><span>${esc(f.year)}</span></button>`).join('') || '<p class="hint">Aucun film à ce nom.</p>';
+      found = res.filter((f) => !r.dead.has(keyOf(f))).slice(0, 6);
+      list.innerHTML = found.map((f, k) => `<button data-k="${k}"><b>${esc(f.title)}</b><span>${esc(f.year)}</span></button>`).join('') || '<p class="hint">Aucun titre à ce nom.</p>';
     } catch (err) { if (my === seq && list.isConnected) list.innerHTML = `<p class="hint">${esc(err.message)}</p>`; }
   };
   input.oninput = () => { clearTimeout(t); t = setTimeout(look, 220); };
@@ -605,7 +646,7 @@ function bindTyped(g) {
   $('#gmType').onsubmit = async (e) => {
     e.preventDefault();
     if (!input.value.trim() || input.disabled) return;
-    if (isIt(input.value)) { answer(g, r.film.tmdbId); return; }
+    if (isIt(input.value)) { answer(g, keyOf(r.film)); return; }
     clearTimeout(t);
     await look();
     if (!list.isConnected || input.disabled) return;
@@ -619,7 +660,7 @@ function bindTyped(g) {
 function paintReveal(box) {
   const g = cur, r = g.round, f = r.film;
   const p = g.players[r.winner];
-  const inBase = db.get(db.keyOf('movie', f.tmdbId));
+  const inBase = db.get(keyOf(f));
   const head = g.daily ? (p ? `Trouvé à l’essai ${r.tries.length} sur 5` : 'Raté, c’était :')
     : p ? `${g.players.length > 1 ? esc(p.name) : 'Bien vu'} : +${plural(r.gain, 'point')}` : 'Personne n’a trouvé, c’était :';
   const last = g.k + 1 >= g.total;
@@ -628,7 +669,7 @@ function paintReveal(box) {
       ${f.poster ? `<img src="${img(f.poster, 'w342')}" alt="">` : ''}
       <div><p class="gm-head">${head}</p><h2>${esc(f.title)}</h2>
         <p>${esc([f.year, f.directors?.[0]?.name].filter(Boolean).join(', '))}</p>
-        <div class="gm-links"><a class="chip" href="#/fiche/movie/${f.tmdbId}">Voir la fiche</a>${inBase ? `<span class="chip">${inBase.status === 'seen' ? '✓ Vu' : '✓ À voir'}</span>` : '<button class="chip toggle" id="gmAdd">+ À voir</button>'}</div>
+        <div class="gm-links"><a class="chip" href="#/fiche/${f.type}/${f.tmdbId}">Voir la fiche</a>${inBase ? `<span class="chip">${inBase.status === 'seen' ? '✓ Vu' : '✓ À voir'}</span>` : '<button class="chip toggle" id="gmAdd">+ À voir</button>'}</div>
       </div>
     </div>
     ${g.daily ? dailyEndHTML() : `<button class="btn block" id="gmNext">${last ? 'Voir le résultat' : 'Image suivante'}</button>`}`;
@@ -644,7 +685,7 @@ function bindAdd(b, f) {
   if (!b) return;
   b.onclick = async () => {
     b.disabled = true;
-    try { await app.addTitle('movie', f.tmdbId, { status: 'towatch' }); b.textContent = '✓ À voir'; app.toast(`« ${f.title} » ajouté à voir`); }
+    try { await app.addTitle(f.type, f.tmdbId, { status: 'towatch' }); b.textContent = '✓ À voir'; app.toast(`« ${f.title} » ajouté à voir`); }
     catch (err) { b.disabled = false; app.toast(err.message); }
   };
 }
@@ -668,14 +709,14 @@ function renderResults() {
     <div class="gm-end">
       ${rank[0].score ? `<div class="gm-pop" aria-hidden="true">${Array.from({ length: 22 }, (_, i) => `<i style="left:${(i * 61 + 7) % 97}%;animation-delay:${((i * 5) % 11) * 0.12}s;font-size:${18 + (i * 7) % 16}px">🍿</i>`).join('')}</div>` : ''}
       <h2>${esc(title)}</h2>
-      ${solo ? `<p class="gm-sub">${g.players[0].found} ${g.players[0].found > 1 ? 'films trouvés' : 'film trouvé'} sur ${g.history.length}${g.record ? '. Nouveau record !' : ''}</p>` : `
+      ${solo ? `<p class="gm-sub">${g.players[0].found} ${g.players[0].found > 1 ? 'titres trouvés' : 'titre trouvé'} sur ${g.history.length}${g.record ? '. Nouveau record !' : ''}</p>` : `
       <div class="gm-podium">${podium.map((p) => `<div class="gm-step s${placeOf(p)}" style="--pc:${p.color}"><i>${p.av}</i><b>${esc(p.name)}</b><div><strong>${placeOf(p)}</strong><span>${plural(p.score, 'point')}</span></div></div>`).join('')}</div>
       ${rank.length > 3 ? `<ol class="gm-rest">${rank.slice(3).map((p) => `<li>${placeOf(p)}. <b>${p.av} ${esc(p.name)}</b><span>${plural(p.score, 'point')}</span></li>`).join('')}</ol>` : ''}`}
       <div class="gm-tools"><button class="btn" id="gmAgain">Rejouer</button><a class="btn ghost" href="#/bonus?s=devine">Changer les réglages</a><button class="btn ghost" id="gmShareParty">Partager</button></div>
-      <h3 class="gm-credits-h">Les films de la partie</h3>
+      <h3 class="gm-credits-h">Les titres de la partie</h3>
       <div class="grid">${g.history.map((h) => {
     const w = g.players[h.winner];
-    return `<a class="card" href="#/fiche/movie/${h.film.tmdbId}"><div class="poster">${h.film.poster ? `<img src="${img(h.film.poster)}" alt="" loading="lazy">` : `<div class="ph">${esc(h.film.title)}</div>`}</div>
+    return `<a class="card" href="#/fiche/${h.film.type}/${h.film.tmdbId}"><div class="poster">${h.film.poster ? `<img src="${img(h.film.poster)}" alt="" loading="lazy">` : `<div class="ph">${esc(h.film.title)}</div>`}</div>
         <div class="t">${esc(h.film.title)}</div><div class="s">${w ? (solo ? `+${h.gain}` : `${w.av} ${esc(w.name)}, +${h.gain}`) : 'Pas trouvé'}</div></a>`;
   }).join('')}</div>
     </div>`;
@@ -729,7 +770,7 @@ async function renderDaily() {
   try {
     const saved = dailyState();
     let r = null;
-    if (saved) r = await prepare({ tmdbId: saved.id }, { pics: saved.pics });
+    if (saved) r = await prepare({ type: 'movie', tmdbId: saved.id }, { pics: saved.pics });
     else {
       for (const f of dailyOrder(await remoteFilms('known'), day).slice(0, 8)) {
         r = await prepare(f, { rnd: seeded(hash(String(day))), min: 3 });
